@@ -120,8 +120,11 @@ def test_offer_update_routes_each_answer(monkeypatch, dialogs, answer, expect):
     monkeypatch.setattr(update, 'check_for_update', lambda: res)
     monkeypatch.setattr(update, 'detect_install_kind', lambda: 'pip')
     ran = []
+    refs = []
     monkeypatch.setattr(update, 'run_update',
-                        lambda kind=None: (ran.append(kind), (True, 'l1\nl2'))[1])
+                        lambda kind=None, ref=None: (
+                            ran.append(kind), refs.append(ref),
+                            (True, 'l1\nl2'))[2])
     dialogs.answers.append(answer)
     ed = _Ed()
     ed._check_for_updates(silent=True)
@@ -131,7 +134,7 @@ def test_offer_update_routes_each_answer(monkeypatch, dialogs, answer, expect):
         assert dialogs.opened == [] and ran == []
     else:
         ed.drain(until=lambda: bool(ran) and 'restart' in ed.status[-1])
-        assert ran == ['pip'] and dialogs.opened == []
+        assert ran == ['pip'] and refs == ['v2.6.1'] and dialogs.opened == []
         assert ed.status[-1] == 'Update installed — restart OpenFlo to use it.'
         assert dialogs.shown[-1][0] == 'showinfo'
         assert 'l2' in dialogs.shown[-1][1][1]
@@ -139,8 +142,8 @@ def test_offer_update_routes_each_answer(monkeypatch, dialogs, answer, expect):
 
 def test_failed_update_shows_error_with_log_tail(monkeypatch, dialogs):
     monkeypatch.setattr(update, 'run_update',
-                        lambda kind=None: (False, '\n'.join(f'line{i}'
-                                                            for i in range(30))))
+                        lambda kind=None, ref=None: (
+                            False, '\n'.join(f'line{i}' for i in range(30))))
     ed = _Ed()
     ed._run_update('pip')
     ed.drain()

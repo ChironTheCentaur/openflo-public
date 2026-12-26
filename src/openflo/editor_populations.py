@@ -13,6 +13,7 @@ import numpy as np
 
 from . import ui_errors
 from .editor_base import EditorMixin
+from .editor_channels import sample_channel_labels
 from .export_stamp import corrections_for
 from .gate_lineage import lineage
 from .gate_store import insert_gate
@@ -440,9 +441,12 @@ class PopulationsMixin(EditorMixin):
         export_labels = {n: self._export_channel_labels(
             self._samples[n], getattr(self._samples[n], 'channel_labels', None))
             for n in names}
+        ac_labels = {
+            n: sample_channel_labels(self._channel_labels, self._samples[n])
+            for n in names}
         skipped = []
 
-        def _cumulative_mask(gid, gates, df, ac_masks):
+        def _cumulative_mask(gid, gates, df, ac_masks, ch_labels=None):
             """AND of the gate chain from ``gid`` to the root, or None when a
             gate in it fails. An auto-clean gate's mask comes from (and, when
             first computed, goes into) ``ac_masks``."""
@@ -454,13 +458,17 @@ class PopulationsMixin(EditorMixin):
                         m = ac_masks[cur]
                     elif g.get('kind') == 'autoclean':
                         m = ac_masks[cur] = np.asarray(
-                            autoclean_keep_mask(g, df), dtype=bool)
+                            autoclean_keep_mask(
+                                g, df, channel_labels=ch_labels), dtype=bool)
                     else:
                         # Pass the gate dict: a boolean gate resolves its
                         # operands by id, and without it returns no events
                         # at all — which would export an EMPTY population
                         # where the user asked for a "NOT X" one.
-                        m = np.asarray(gate_to_mask(g, df, gates), dtype=bool)
+                        m = np.asarray(
+                            gate_to_mask(g, df, gates,
+                                         channel_labels=ch_labels),
+                            dtype=bool)
                     mask &= m
                 except Exception as exc:  # noqa: BLE001 - the gate is recorded as skipped and the population is not exported
                     # A gate that can't be evaluated must NOT be silently dropped:
@@ -495,6 +503,7 @@ class PopulationsMixin(EditorMixin):
                 # df is the data the cached masks were checked against.
                 pops, pop_ranges = {}, {}
                 ac_masks = dict(cached)
+                ch_labels = ac_labels[n]
                 for gid, g in gates.items():
                     if g.get('kind') == 'autoclean':
                         continue
@@ -502,7 +511,7 @@ class PopulationsMixin(EditorMixin):
                     job.progress(step, len(todo) + 1,
                                  f"Export populations: {n}, {label}…")
                     step += 1
-                    m = _cumulative_mask(gid, gates, df, ac_masks)
+                    m = _cumulative_mask(gid, gates, df, ac_masks, ch_labels)
                     if m is None:
                         continue             # a gate in the chain failed → skip
                     if m.any():
@@ -591,6 +600,7 @@ class PopulationsMixin(EditorMixin):
         own = dict(self._channel_labels)
         own.update(getattr(s, 'channel_labels', {}) or {})
         labels = self._export_channel_labels(s, own)
+        ch_labels = sample_channel_labels(self._channel_labels, s)
         pop = self._population_path(
             gates, gid, transforms=self._display_transforms(name))
         safe = re.sub(r'[^A-Za-z0-9._-]+', '_', f"{name}_{pop}").strip('_')
@@ -613,9 +623,11 @@ class PopulationsMixin(EditorMixin):
                 g = gates[cur]
                 if g.get('kind') == 'autoclean' and cur not in ac_masks:
                     ac_masks[cur] = fresh[cur] = np.asarray(
-                        autoclean_keep_mask(g, data), dtype=bool)
+                        autoclean_keep_mask(g, data, channel_labels=ch_labels),
+                        dtype=bool)
             mask = np.asarray(cumulative_gate_mask(gates, gid, data,
-                                                   overrides=ac_masks),
+                                                   overrides=ac_masks,
+                                                   channel_labels=ch_labels),
                               dtype=bool)
             if not mask.any():
                 return None, fresh

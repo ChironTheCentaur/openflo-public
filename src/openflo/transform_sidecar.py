@@ -55,17 +55,10 @@ def transforms_sidecar_path(csv_path):
     return os.path.splitext(csv_path)[0] + '_transforms.json'
 
 
-def write_transforms_sidecar(csv_path, transforms, columns, n_rows,
-                             corrections=None):
-    """Record, beside the CSV at `csv_path`, the transform each of its
-    `columns` carries. `transforms` is a ``data_transforms`` dict (partial
-    specs are completed with `transform_spec`'s defaults); a column it does
-    not name is linear. The column list and the row count `n_rows` are
-    stored too, so a reader can tell a record that belongs to another CSV --
-    another sample's export with the same panel matches the columns alone.
-    The record also names the OpenFlo version that wrote the CSV (and
-    ``corrections``): the CSV itself stays a plain table, as every reader
-    of it, OpenFlo's own included, expects. Returns the record's path."""
+def transforms_sidecar_payload(transforms, columns, n_rows, corrections=None):
+    """Build the JSON-serializable transform sidecar dict for `columns` and
+    `n_rows` (shared by ``write_transforms_sidecar`` and staged session
+    writers)."""
     from .export_stamp import export_metadata
     stamp = export_metadata(corrections)
     cols = [str(c) for c in columns]
@@ -81,16 +74,31 @@ def write_transforms_sidecar(csv_path, transforms, columns, n_rows,
                 continue
             full = transform_spec(**transform_params(spec))
             keep[str(ch)] = guessed_spec(full) if is_guessed_spec(spec) else full
+    return {'format': TRANSFORMS_FORMAT,
+            'version': TRANSFORMS_VERSION,
+            'columns': cols, 'rows': int(n_rows),
+            'transforms': keep,
+            'openflo_version': stamp['OpenFlo version'],
+            **({'corrections': stamp['Corrections']}
+               if 'Corrections' in stamp else {})}
+
+
+def write_transforms_sidecar(csv_path, transforms, columns, n_rows,
+                             corrections=None):
+    """Record, beside the CSV at `csv_path`, the transform each of its
+    `columns` carries. `transforms` is a ``data_transforms`` dict (partial
+    specs are completed with `transform_spec`'s defaults); a column it does
+    not name is linear. The column list and the row count `n_rows` are
+    stored too, so a reader can tell a record that belongs to another CSV --
+    another sample's export with the same panel matches the columns alone.
+    The record also names the OpenFlo version that wrote the CSV (and
+    ``corrections``): the CSV itself stays a plain table, as every reader
+    of it, OpenFlo's own included, expects. Returns the record's path."""
     path = transforms_sidecar_path(csv_path)
+    payload = transforms_sidecar_payload(transforms, columns, n_rows,
+                                         corrections=corrections)
     # Whole or absent: a half-written record would misdescribe the CSV.
-    atomic_write_json(path, {'format': TRANSFORMS_FORMAT,
-                             'version': TRANSFORMS_VERSION,
-                             'columns': cols, 'rows': int(n_rows),
-                             'transforms': keep,
-                             'openflo_version': stamp['OpenFlo version'],
-                             **({'corrections': stamp['Corrections']}
-                                if 'Corrections' in stamp else {})},
-                      indent=1, default=float)
+    atomic_write_json(path, payload, indent=1, default=float)
     return path
 
 

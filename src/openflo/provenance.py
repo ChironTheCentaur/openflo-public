@@ -216,10 +216,16 @@ class _Trail:
             flag, mid = _FLAG_ACTIONS[action]
             self.flags.add(flag)
             self.add(mid)
+        elif action == "comp.set":
+            if details.get("on", True):
+                self.flags.add("compensate")
         elif action == "sample.load":
             ne = details.get("n_events")
             self.loads[details.get("sample") or len(self.loads)] = (
                 int(ne) if isinstance(ne, (int, float)) else 0)
+            comp = details.get("compensation")
+            if comp and str(comp).strip().lower() not in ("none", "false", "off"):
+                self.flags.add("compensate")
         elif action == "transform":
             self._record_transform(details)
         elif action == "cluster":
@@ -230,10 +236,13 @@ class _Trail:
     def _record_transform(self, details):
         # transform details carry a `changes` map {channel: method}.
         changes = details.get("changes") or {}
-        methods = list(changes.values()) if isinstance(changes, dict) else []
-        if any(str(m).lower() == "logicle" for m in methods):
+        methods = {str(m).lower() for m in changes.values()} if isinstance(changes, dict) else set()
+        if "logicle" in methods:
             self.flags.add("logicle")
             self.add("logicle")
+        for m in ("asinh", "hyperlog", "log"):
+            if m in methods:
+                self.flags.add(m)
 
     def _record_cluster(self, details):
         method = str(details.get("method", "")).lower()
@@ -272,6 +281,11 @@ _PREPROCESSING = (
     ("unmix", "spectral data were unmixed", None),
     ("logicle", "fluorescence channels were transformed with the logicle "
                 "method", "logicle"),
+    ("asinh", "channels were transformed with the inverse hyperbolic sine "
+              "(arcsinh) function", None),
+    ("hyperlog", "fluorescence channels were transformed with the hyperlog "
+                 "method", None),
+    ("log", "channels were transformed on a logarithmic scale", None),
     ("cytonorm", "batch effects were normalized with CytoNorm", "cytonorm"),
     ("bead_normalize", "mass cytometry signal drift was normalized to bead "
                        "standards over each run", "bead_normalize"),
@@ -370,12 +384,27 @@ def _cluster_cite(method, got):
         ("; " if i == 1 else ", ") + b for i, b in enumerate(bits[1:], 1)) + ")"
 
 
+def _sample_events(s):
+    """Event count of sample `s`: explicit ``n_events`` if present, else
+    ``len(s.data)`` when ``s.data`` is available, else None."""
+    n = _attr(s, "n_events")
+    if isinstance(n, (int, float)) and not isinstance(n, bool):
+        return int(n)
+    data = _attr(s, "data")
+    if data is not None:
+        try:
+            return int(len(data))
+        except TypeError:
+            return None
+    return None
+
+
 def _total_events(samples):
     total = 0
     for s in samples:
-        n = _attr(s, "n_events")
-        if isinstance(n, (int, float)):
-            total += int(n)
+        n = _sample_events(s)
+        if n is not None:
+            total += n
     return total
 
 
@@ -427,6 +456,12 @@ def run_manifest(params=None, samples=None):
         "scipy": _version("scipy"),
         "scikit-learn": _version("scikit-learn"),
         "umap-learn": _version("umap-learn"),
+        "flowio": _version("flowio"),
+        "flowutils": _version("flowutils"),
+        "phenograph": _version("phenograph"),
+        "leidenalg": _version("leidenalg"),
+        "igraph": _version("igraph"),
+        "FlowSOM": _version("FlowSOM"),
     }
 
     sample_rows = []
@@ -436,7 +471,7 @@ def run_manifest(params=None, samples=None):
             {
                 "name": _attr(s, "name"),
                 "file": os.path.basename(f) if f else None,
-                "n_events": _attr(s, "n_events"),
+                "n_events": _sample_events(s),
             }
         )
 

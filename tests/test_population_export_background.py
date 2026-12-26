@@ -127,14 +127,14 @@ def _autoclean_spy(monkeypatch):
     real = autoclean.autoclean_keep_mask
     export_calls = []
 
-    def spy(gate, df):
+    def spy(gate, df, *args, **kwargs):
         f = sys._getframe(1)
         while f is not None:
             if f.f_code.co_filename.endswith('editor_populations.py'):
                 export_calls.append(len(df))
                 break
             f = f.f_back
-        return real(gate, df)
+        return real(gate, df, *args, **kwargs)
     monkeypatch.setattr(autoclean, 'autoclean_keep_mask', spy)
     monkeypatch.setattr(gate_eval, 'autoclean_keep_mask', spy)
     return export_calls
@@ -311,3 +311,49 @@ def test_single_population_export_reuses_the_cached_auto_clean_mask(
     assert wait_for_job(ed._job_strip)
     assert export_calls == [len(ed._samples['sample_a'].data)]
     assert _fcs_events(tmp / 'after.fcs') == want
+
+
+def test_population_exports_count_a_relabelled_viability_channel_as_statistics_does(
+        env, monkeypatch):
+    """After a relabel, an auto-clean gate's population holds the same events
+    in a single-population export, a bulk export and Statistics. The file
+    names FL1-A a live/dead dye and the user relabels it to a marker; all
+    three take their labels from editor_channels.sample_channel_labels, so
+    all three find the file's viability channel. The cleaning is computed
+    cold each time (no cached mask), so each export's own labels decide."""
+    from openflo import editor_populations
+    from openflo.autoclean import default_autoclean_methods
+    root, ed, tmp, _ = env
+    _load(root, ed, [('sample_a', _write_fcs(tmp / 'sample_a.fcs', seed=11))])
+    ed._set_active_sample('sample_a')
+    ed._samples['sample_a'].channel_labels['FL1-A'] = 'Live/Dead Zombie'
+    ed._channel_labels['FL1-A'] = 'CD903'                 # the relabel
+    methods = [dict(m, enabled=(m['key'] == 'viability'))
+               for m in default_autoclean_methods()]
+    ac = ed._add_gate({'kind': 'autoclean', 'name': 'clean', 'open': False,
+                       'parent_id': None, 'methods': methods})
+    # The bulk export writes the populations under an auto-clean root, not
+    # the root itself: one child that keeps every event the cleaning keeps.
+    ed._add_gate({'kind': 'threshold', 'channel': 'FL2-A', 'value': -1e9,
+                  'name': 'All clean', 'parent_id': ac})
+    _quiet(root, ed)
+    rows, _cols = ed._collect_stats_rows({'Count'},
+                                         gate_targets=[('sample_a', ac)])
+    want = rows[0]['Count']
+    assert 0 < want < len(ed._samples['sample_a'].data)    # dead cells dropped
+
+    def cold():
+        ed._autoclean_cache.clear()
+        ed._autoclean_method_cache.clear()
+        monkeypatch.setattr(ed, '_autoclean_cached_masks', lambda name: {})
+
+    cold()
+    monkeypatch.setattr(editor_populations.filedialog, 'asksaveasfilename',
+                        lambda **k: str(tmp / 'one.fcs'))
+    ed._export_population_fcs('sample_a', ac)
+    assert wait_for_job(ed._job_strip)
+    assert _fcs_events(tmp / 'one.fcs') == want
+    cold()
+    out = tmp / 'bulk'
+    _export_all(ed, monkeypatch, out)
+    assert _written(out, 'sample_a') == {'All_clean': want}

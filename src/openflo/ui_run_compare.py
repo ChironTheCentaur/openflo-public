@@ -146,9 +146,11 @@ class RunCompareWindow(tk.Toplevel):
             version_changes,
             within_rows,
         )
+        from .theme import match_dialog
         self.fig.clear()
         choice = self._choice()
         if choice is None:
+            match_dialog(self.fig, self)
             self.canvas.draw()
             self._show_text("No finished runs in this history yet."
                             if self.hdir else '')
@@ -172,6 +174,7 @@ class RunCompareWindow(tk.Toplevel):
         ax.set_title(pop, fontsize=10)
         if len(table.columns):
             ax.legend(fontsize=8)
+        match_dialog(self.fig, self)
         self.fig.tight_layout()
         self.canvas.draw()
 

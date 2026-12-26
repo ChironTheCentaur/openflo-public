@@ -41,3 +41,29 @@ class RangeFillingFlowData(_fcs_read.FlowData):
             if note not in self._openflo_filled:
                 self._openflo_filled.append(note)
         return text
+
+
+def read_fcs_with_range_fill(path, notes: list[str],
+                             filled: list[str] | None = None,
+                             set_number: int | None = None):
+    """Read an FCS file tolerantly, retrying with :class:`RangeFillingFlowData`
+    when a required ``$PnR`` keyword is missing (as FlowJo does). Appends
+    filled-range notes to ``filled`` when provided, else extends ``notes``."""
+    import functools
+    import re
+
+    from .fcs_quirks import read_fcs_tolerant
+
+    try:
+        return read_fcs_tolerant(path, _fcs_read.FlowData, notes, set_number)
+    except KeyError as exc:
+        if not re.fullmatch(r"p\d+r", str(exc).strip("'\"").lower()):
+            raise
+        notes.clear()
+        sink = filled if filled is not None else []
+        fcs = read_fcs_tolerant(
+            path, functools.partial(RangeFillingFlowData, filled=sink),
+            notes, set_number)
+        if filled is None:
+            notes.extend(sink)
+        return fcs

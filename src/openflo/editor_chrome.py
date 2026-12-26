@@ -178,16 +178,46 @@ class ChromeMixin(EditorMixin):
 
         def walk(w):
             try:
-                bg = w.cget('background')            # ttk widgets raise → skipped
-                if bg and w is not log:              # the log has its own colours
-                    r, g, b = w.winfo_rgb(bg)        # 0..65535
-                    spread = (max(r, g, b) - min(r, g, b)) / 65535.0
-                    if spread < 0.06:                # a default grey/white, not a swatch
-                        cls = w.winfo_class()
-                        if cls in ('Text', 'Listbox'):
-                            w.configure(bg=pal['panel'], fg=pal['fg'])
-                        elif cls in ('Frame', 'Toplevel', 'Labelframe', 'Canvas'):
-                            w.configure(bg=pal['bg'])
+                cls = w.winfo_class()
+                if cls == 'Menu':
+                    w.configure(bg=pal['panel'], fg=pal['fg'],
+                                activebackground=pal['accent'],
+                                activeforeground=pal['accfg'],
+                                disabledforeground=pal['muted'],
+                                bd=0, relief='flat', activeborderwidth=0)
+                elif cls == 'TCombobox':
+                    pop = f'{w}.popdown'
+                    lb = f'{pop}.f.l'
+                    if int(w.tk.call('winfo', 'exists', lb)):
+                        for frame in (pop, f'{pop}.f'):
+                            if int(w.tk.call('winfo', 'exists', frame)):
+                                try:
+                                    w.tk.call(frame, 'configure',
+                                              '-background', pal['panel'])
+                                except Exception:  # noqa: BLE001 - ttk frame uses style, raw tk frame uses -background
+                                    pass
+                        w.tk.call(lb, 'configure',
+                                  '-background', pal['panel'],
+                                  '-foreground', pal['fg'],
+                                  '-selectbackground', pal['accent'],
+                                  '-selectforeground', pal['accfg'])
+                else:
+                    bg = w.cget('background')            # ttk widgets raise → skipped
+                    if bg and w is not log:              # the log has its own colours
+                        r, g, b = w.winfo_rgb(bg)        # 0..65535
+                        spread = (max(r, g, b) - min(r, g, b)) / 65535.0
+                        if spread < 0.06:                # a default grey/white, not a swatch
+                            if cls == 'Text':
+                                w.configure(bg=pal['panel'], fg=pal['fg'],
+                                            insertbackground=pal['fg'],
+                                            selectbackground=pal['accent'],
+                                            selectforeground=pal['accfg'])
+                            elif cls == 'Listbox':
+                                w.configure(bg=pal['panel'], fg=pal['fg'],
+                                            selectbackground=pal['accent'],
+                                            selectforeground=pal['accfg'])
+                            elif cls in ('Frame', 'Toplevel', 'Labelframe', 'Canvas'):
+                                w.configure(bg=pal['bg'])
             except Exception:  # noqa: BLE001 - recolouring a stray raw-tk widget is cosmetic
                 pass
             for c in getattr(w, 'winfo_children', list)():
@@ -598,7 +628,7 @@ class ChromeMixin(EditorMixin):
         try:
             win.update_idletasks()
             ox, oy = self.winfo_rootx(), self.winfo_rooty()
-            ow = self.winfo_width()
+            ow, oh = self.winfo_width(), self.winfo_height()
             ww = win.winfo_width()
             margin = 24
             y = oy + margin
@@ -606,9 +636,14 @@ class ChromeMixin(EditorMixin):
                 x = ox + ow - ww - margin
             else:                                # top-left
                 x = ox + margin
-            # Kept on screen: a wide window at top-right of a main window
-            # near the screen's edge would otherwise open partly off it.
-            x = min(max(0, x), max(0, win.winfo_screenwidth() - ww))
-            win.geometry(f"+{x}+{max(0, y)}")
+            # Kept on screen when on the primary monitor: a wide window at
+            # top-right of a main window near the edge would otherwise open
+            # partly off it. Do not pull windows on a secondary monitor back
+            # onto monitor 1.
+            sw, sh = win.winfo_screenwidth(), win.winfo_screenheight()
+            if ox < sw and ox + max(1, ow) > 0 and oy < sh and oy + max(1, oh) > 0:
+                x = min(max(0, x), max(0, sw - ww))
+                y = max(0, y)
+            win.geometry(f"+{x}+{y}")
         except Exception:  # noqa: BLE001 - placing a new window is cosmetic
             pass

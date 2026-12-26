@@ -117,7 +117,8 @@ class GatingMixin(EditorMixin):
     """Gate overlays, canvas mouse handlers (gating + pan + zoom-rectangle +
     backgate-legend), hit-testing, vertex editing, and gate add/clear/purge."""
 
-    def _add_gate(self, gate, parent_id=None, audit=True, replace_1d=True):
+    def _add_gate(self, gate, parent_id=None, audit=True, replace_1d=True,
+                  checkpoint=True):
         """Register `gate` and return its id.
 
         Fills in defaults for `parent_id` (the currently-selected gate, or
@@ -145,7 +146,8 @@ class GatingMixin(EditorMixin):
         "FL1 neg" and "FL1 dim" overwritten by "FL1 bright" and a child
         re-parented under it.
         """
-        self._checkpoint()
+        if checkpoint:
+            self._checkpoint()
         self._fill_new_gate(gate, parent_id)
         gid, replaced = add_gate(self._gates, self._gate_id_order, gate,
                                  self._next_gate_id, replace_1d=replace_1d)
@@ -320,7 +322,11 @@ class GatingMixin(EditorMixin):
         self._vlines, self._hlines, self._shape_artists = {}, {}, {}
         # Preferences > Appearance: safe colours swap a gate's automatic
         # colour for its Okabe-Ito one; high contrast thickens the lines.
-        safe, self._gate_hc = gate_look()
+        # Layout panels opt out so publication layouts keep each gate's own look.
+        if getattr(self, '_panel_keep_gate_look', False):
+            safe, self._gate_hc = False, False
+        else:
+            safe, self._gate_hc = gate_look()
 
         for gid, g in self._gates.items():
             color = g.get('color', 'red')

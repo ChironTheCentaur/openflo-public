@@ -9,6 +9,7 @@ from tkinter import ttk
 
 from . import ui_errors
 from .dialog_inputs import read_int
+from .tool_window import scrolled_body
 from .ui_tips import auto_tip
 
 
@@ -26,11 +27,18 @@ class SpectralUnmixDialog(tk.Toplevel):
         self._sample_columns = sample_columns
         self.title("Spectral unmixing")
         self.transient(parent)
-        self.resizable(False, False)
         self.on_apply = on_apply
 
-        body = ttk.Frame(self, padding=12)
-        body.pack(fill='both', expand=True)
+        bb = ttk.Frame(self, padding=(12, 6, 12, 12))
+        bb.pack(side='bottom', fill='x')
+        ttk.Button(bb, text="Cancel", command=self.destroy).pack(side='right')
+        _ba = ttk.Button(bb, text="Build and apply", default='active', command=self._apply)
+        _ba.pack(side='right', padx=(0, 6))
+        auto_tip(_ba,
+                 "Build the reference spectra from the single stains, solve "
+                 "the unmixing and apply it to the full-stain samples.")
+
+        body = scrolled_body(self, padding=(12, 12, 12, 4))
         ttk.Label(
             body, justify='left',
             text=("Mark each single-stain control with its fluorophore, and mark "
@@ -95,15 +103,6 @@ class SpectralUnmixDialog(tk.Toplevel):
                  "spectra to find in it. Each cell is unmixed with the one "
                  "that fits it best (useful for tissue or mixed cell types), "
                  "and a U:AF index channel says which.")
-
-        bb = ttk.Frame(body)
-        bb.grid(row=r + 2, column=0, columnspan=3, sticky='e', pady=(12, 0))
-        ttk.Button(bb, text="Cancel", command=self.destroy).pack(side='right')
-        _ba = ttk.Button(bb, text="Build and apply", default='active', command=self._apply)
-        _ba.pack(side='right', padx=(0, 6))
-        auto_tip(_ba,
-                 "Build the reference spectra from the single stains, solve "
-                 "the unmixing and apply it to the full-stain samples.")
         try:
             self.grab_set()
         except tk.TclError:

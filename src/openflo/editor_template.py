@@ -234,6 +234,15 @@ def _gate_items(ed):
         items.append(
             f"{n_autoclean} auto-clean gate(s) — recomputed per sample, "
             "no FlowJo equivalent")
+    from .gate_text import WSP_NO_GEOMETRY, wsp_unexportable
+    n_under = sum(
+        1 for gates in gates_by_sample.values()
+        for gid in wsp_unexportable(gates)
+        if gates[gid].get('kind') not in (*WSP_NO_GEOMETRY, 'boolean'))
+    if n_under:
+        items.append(
+            f"{n_under} child gate(s) under unexportable filtering gates — "
+            "not exported (re-parenting them would inflate counts in FlowJo)")
     return items
 
 

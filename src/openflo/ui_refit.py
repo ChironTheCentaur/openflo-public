@@ -24,7 +24,7 @@ def _pct(v):
     return 'NA' if v != v else f'{100.0 * v:.1f}%'
 
 
-def draw_review(fig, proposals):
+def draw_review(fig, proposals, dark=False):
     """One panel per proposal (``{'sample', 'old', 'new', 'why', 'data',
     'before', 'after'}``). Returns the axes."""
     fig.clear()
@@ -32,6 +32,7 @@ def draw_review(fig, proposals):
     cols = min(4, n)
     rows = math.ceil(n / cols)
     axes = []
+    cmap = 'Greys_r' if dark else 'Greys'
     for i, p in enumerate(proposals):
         ax = fig.add_subplot(rows, cols, i + 1)
         axes.append(ax)
@@ -52,7 +53,7 @@ def draw_review(fig, proposals):
             y = np.asarray(p['data'][old['y_channel']], dtype=float)
             ok = np.isfinite(x) & np.isfinite(y)
             if ok.sum() > 1:
-                ax.hist2d(x[ok], y[ok], bins=96, cmap='Greys', cmin=1)
+                ax.hist2d(x[ok], y[ok], bins=96, cmap=cmap, cmin=1)
             for g, style in ((old, {'color': 'grey', 'ls': '--', 'lw': 1}),
                              (new, {'color': '#d62728', 'lw': 1.4})):
                 xy = outline(g)
@@ -94,9 +95,10 @@ class RefitReviewWindow(ToolWindow):
         acc.pack(side='bottom', fill='x', pady=(0, 6))
         tip(editor, acc, "Move the gate on every ticked sample (one undo "
             "step); the rest keep theirs.")
-        _f, self.fig, self.canvas = figure_panel(self, figsize=(8, 6),
-                                                 dark=False)
-        draw_review(self.fig, proposals)
+        from .theme import dialog_dark_on, match_dialog
+        _f, self.fig, self.canvas = figure_panel(self, figsize=(8, 6))
+        draw_review(self.fig, proposals, dark=dialog_dark_on(self))
+        match_dialog(self.fig, self)
         self.canvas.draw_idle()
 
     def accept(self):

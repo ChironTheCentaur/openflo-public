@@ -137,8 +137,14 @@ def test_goal_mode_pools_every_sample_and_aligns_batches():
     assert model.mode == 'goal'
     out = bn.apply_batch_model(model, frames, batch_of)
     for ch in CHS:
-        assert abs(_med(out['batch1_sampleB'], ch)
-                   - _med(out['batch2_sampleB'], ch)) < 0.05
+        b1 = pd.concat([out['batch1_sampleA'], out['batch1_sampleB']])
+        b2 = pd.concat([out['batch2_sampleA'], out['batch2_sampleB']])
+        assert abs(_med(b1, ch) - _med(b2, ch)) < 0.05
+        # _events is 50/50 bimodal (its 50th percentile sits in the empty
+        # valley and varies by ~0.12 between draws); both modes align tightly.
+        for q in (0.25, 0.75):
+            assert abs(float(np.quantile(out['batch1_sampleB'][ch], q))
+                       - float(np.quantile(out['batch2_sampleB'][ch], q))) < 0.05
 
 
 def test_inputs_are_not_changed_and_other_columns_pass_through(batches):

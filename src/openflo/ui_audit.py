@@ -59,9 +59,9 @@ class AuditWindow(tk.Toplevel):
                          command=self._sign_record)
         _sg.pack(side='left', padx=(0, 4), pady=2)
         auto_tip(_sg,
-                 "Write the audit record with a cryptographic checksum, so "
-                 "any later edit to the file can be detected. For work that "
-                 "has to be shown to be unaltered.")
+                 "Write a tamper-evident sign-off record hashing the loaded "
+                 "data files and audit trail (SHA-256) so later edits can be "
+                 "detected. Does not authenticate signer identity.")
         _vf = ttk.Button(bar2, text="Verify record…",
                          command=self._verify_record)
         _vf.pack(side='left', pady=2)
@@ -205,8 +205,12 @@ class AuditWindow(tk.Toplevel):
                       path=path)
         except Exception as exc:  # noqa: BLE001 - noted; the record is already written, only its audit-trail entry is missed
             note("recording the signature in the audit trail", exc)
-        report_saved(self, path,
-                     f"Signed by {signer}, {len(files)} files hashed:")
+        hashed = sum(1 for info in (record.get('files') or {}).values()
+                     if info.get('sha256'))
+        unhashed = len(files) - hashed
+        count_note = (f"{hashed}/{len(files)} files hashed ({unhashed} unhashed)"
+                      if unhashed else f"{hashed} files hashed")
+        report_saved(self, path, f"Signed by {signer}, {count_note}:")
 
     def _verify_record(self):
         """Load a signed record and re-check the manifest + file hashes,
@@ -221,11 +225,11 @@ class AuditWindow(tk.Toplevel):
         try:
             with open(path, encoding='utf-8') as f:
                 record = json.load(f)
-        except (OSError, ValueError) as exc:  # an unreadable or malformed record is shown in an error dialog
+            v = verify_record(record)
+        except (OSError, ValueError, TypeError) as exc:  # an unreadable or malformed record is shown in an error dialog
             show_error(self, "Compliance",
                        "The compliance record could not be read.", exc, path)
             return
-        v = verify_record(record)
         lines = [f"Overall: {'VALID' if v['all_valid'] else 'INVALID / TAMPERED'}",
                  ""]
         for s in v['signatures']:
@@ -235,5 +239,8 @@ class AuditWindow(tk.Toplevel):
         if bad:
             lines.append("")
             lines.append("Changed/missing data files: " + ", ".join(bad))
+        if v.get('unhashed'):
+            lines.append("")
+            lines.append("Unhashed data files: " + ", ".join(v['unhashed']))
         (ui_errors.showinfo if v['all_valid'] else ui_errors.showwarning)(
             "Verify compliance record", "\n".join(lines), parent=self)

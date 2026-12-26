@@ -244,6 +244,49 @@ def phenograph_prints_to_log():
         _PG_PRINTS.on = prev
 
 
+def _pruned_snn_pairs(ind, a):
+    """Upper-triangle 1-hop kNN pairs ``(ii, jj)`` and their shared-neighbour
+    counts ``|N(i) ∩ N(j)|`` without materialising the dense two-hop ``a @ a.T``
+    product."""
+    sym = (a + a.T).tocsr()
+    sym.sort_indices()
+    coo = sym.tocoo()
+    keep = (coo.row < coo.col) & (coo.data > 0)
+    ii = np.asarray(coo.row[keep], dtype=np.intp)
+    jj = np.asarray(coo.col[keep], dtype=np.intp)
+    n_q, k = ind.shape
+    if len(ii) == 0 or k == 0:
+        return ii, jj, np.zeros(len(ii), dtype=np.float64)
+
+    stride = k + 1
+    idx_dtype = np.int32 if n_q < (1 << 31) - 2 else np.int64
+    padded = np.empty((n_q, stride), dtype=idx_dtype)
+    padded[:, :k] = np.sort(ind, axis=1)
+    padded[:, k] = n_q
+    flat = padded.ravel()
+
+    shared = np.empty(len(ii), dtype=np.float64)
+    step = 262_144
+    for s in range(0, len(ii), step):
+        u = ii[s:s + step] * stride
+        v = jj[s:s + step] * stride
+        m = len(u)
+        p = np.zeros(m, dtype=np.intp)
+        q = np.zeros(m, dtype=np.intp)
+        cnt = np.zeros(m, dtype=np.int32)
+        for _ in range(2 * k):
+            au = flat[u + p]
+            av = flat[v + q]
+            live = (au < n_q) & (av < n_q)
+            if not live.any():
+                break
+            cnt += (au == av) & live
+            p += (au <= av) & live
+            q += (av <= au) & live
+        shared[s:s + step] = cnt
+    return ii, jj, shared
+
+
 def snn_jaccard_graph(X, k, prune=False):
     """Shared-nearest-neighbour graph with Jaccard edge weights, as igraph.
 
@@ -251,20 +294,13 @@ def snn_jaccard_graph(X, k, prune=False):
     uniform blobs; Jaccard weighting sharpens real communities so the
     partition tracks the populations.
 
-    NOTE this is NOT PhenoGraph's or Seurat's construction, though it is
-    closely related and was described as theirs here until it was measured.
+    NOTE this is NOT PhenoGraph's or Seurat's construction when ``prune=False``.
     They compute Jaccard only between i and the members of i's own kNN list
     (phenograph.core.calc_jaccard: "between i and i's direct neighbors"), so
-    the edge set is bounded by n*k. ``a @ a.T`` below instead gives an edge to
+    the edge set is bounded by n*k. ``a @ a.T`` instead gives an edge to
     EVERY pair sharing at least one neighbour, which is far denser: on 20k
     events at k=30, 6,106,544 edges against PhenoGraph's 297,138 — 20.6x — and
     16x slower to partition (14.9s vs 0.9s per Louvain run).
-
-    The denser graph is not obviously worse: it scored better against planted
-    truth (ARI 0.488 vs 0.378). But it under-splits, finding 4 communities
-    where 8 were planted and PhenoGraph found 11, which for cytometry means
-    distinct populations merged. Pruning to kNN pairs would change every
-    existing Leiden and Louvain result, so it has not been changed here.
 
     Extracted so ``run_leiden`` and ``run_louvain`` share ONE graph: they
     differ only in how the graph is partitioned, and a difference in how it is
@@ -287,12 +323,11 @@ def snn_jaccard_graph(X, k, prune=False):
     better on every measure and gives nearly the same partition
     (ARI 0.97 between them).
 
-    It is nonetheless NOT the default, for two reasons. On heavily overlapping
-    data the two disagree substantially (ARI 0.53) and pruned scores worse on
-    ARI, AMI and completeness — it splits populations the dense graph merges,
-    and when populations genuinely overlap it is not clear that is wrong so
-    much as different. And switching would silently change every Leiden and
-    Louvain result anyone has already produced.
+    ``prune`` defaults to ``False`` on this low-level builder so direct callers
+    keep the historical two-hop graph, while ``FlowSample.run_leiden`` and
+    ``FlowSample.run_louvain`` pass ``prune=True`` (``fast_graph=True``) by
+    default so 200,000-event runs compute intersections directly over the
+    1-hop kNN pairs without materialising the multi-gigabyte ``a @ a.T`` matrix.
     """
     import igraph as ig
     from scipy.sparse import csr_matrix
@@ -306,19 +341,17 @@ def snn_jaccard_graph(X, k, prune=False):
     n_q = ind.shape[0]
     a = csr_matrix((np.ones(n_q * k), ind.ravel(), np.arange(0, n_q * k + 1, k)),
                    shape=(n_q, nn.n_samples_fit_))
-    inter = (a @ a.T)                        # |N(i) ∩ N(j)|
+    deg = np.asarray(a.sum(axis=1)).ravel()  # |N(i)| = k (self included)
     if prune:
-        # "Fast mode": keep an edge only where one point is in the other's kNN
-        # list, which is what PhenoGraph and Seurat do. Without this every pair
-        # sharing a single neighbour gets an edge, and the graph is ~14x denser
-        # (20k events, k=30: 6,106,544 edges against 424,349).
-        inter = inter.multiply((a + a.T) > 0)
-    inter = inter.tocoo()
-    deg = np.asarray(a.sum(axis=1)).ravel()  # |N(i)| = k+1
-    keep = inter.row < inter.col             # upper triangle, no self loops
-    ii = inter.row[keep]
-    jj = inter.col[keep]
-    shared = inter.data[keep]
+        # "Fast mode": intersect neighbour sets only across direct 1-hop kNN
+        # pairs (as PhenoGraph and Seurat do) instead of building a @ a.T.
+        ii, jj, shared = _pruned_snn_pairs(ind, a)
+    else:
+        inter = (a @ a.T).tocoo()            # |N(i) ∩ N(j)|
+        keep = inter.row < inter.col         # upper triangle, no self loops
+        ii = inter.row[keep]
+        jj = inter.col[keep]
+        shared = inter.data[keep]
     union = deg[ii] + deg[jj] - shared
     w = shared / np.maximum(union, 1e-9)
     good = w > 0

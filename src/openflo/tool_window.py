@@ -284,6 +284,14 @@ _wheel_owner: list = [None]
 _TASKBAR_H = 48
 
 
+def _overlaps_primary(x: int, y: int, w: int, h: int, sw: int, sh: int) -> bool:
+    """True when the rectangle ``(x, y, w, h)`` intersects the primary monitor
+    ``[0, sw) x [0, sh)``. A window wholly outside that rectangle lives on a
+    secondary monitor and must not be pulled back onto monitor 1."""
+    return (x < sw and x + max(1, w) > 0
+            and y < sh and y + max(1, h) > 0)
+
+
 def fit_window(win, anchor=None, center=True):
     """Size ``win`` so every control it holds is shown, and keep it on screen.
 
@@ -296,7 +304,7 @@ def fit_window(win, anchor=None, center=True):
       to at least what the content asks for (``winfo_reqwidth/height``);
     * the result is capped at the screen, and the window centred on
       ``anchor`` (the main window), or on the screen when ``anchor`` is not
-      shown, and moved fully onto the screen.
+      shown, and moved fully onto the screen (when on the primary monitor).
 
     Returns the ``(width, height, x, y)`` applied, or None if it failed."""
     try:
@@ -314,6 +322,7 @@ def fit_window(win, anchor=None, center=True):
         w = min(max(cur_w, req_w), max_w)
         h = min(max(cur_h, req_h), max_h)
         x, y = win.winfo_x(), win.winfo_y()
+        on_primary = _overlaps_primary(x, y, w, h, sw, sh)
         if center:
             box = (0, 0, sw, sh)                 # the screen, by default
             try:
@@ -324,8 +333,10 @@ def fit_window(win, anchor=None, center=True):
                 pass
             ax, ay, aw, ah = box
             x, y = ax + (aw - w) // 2, ay + (ah - h) // 2
-        x = min(max(0, x), max(0, sw - w))
-        y = min(max(0, y), max(0, sh - _TASKBAR_H - h))
+            on_primary = _overlaps_primary(ax, ay, aw, ah, sw, sh)
+        if on_primary:
+            x = min(max(0, x), max(0, sw - w))
+            y = min(max(0, y), max(0, sh - _TASKBAR_H - h))
         win.geometry(f'{w}x{h}+{x}+{y}')
         return w, h, x, y
     except tk.TclError:
@@ -345,8 +356,10 @@ def grow_to_content(win):
         sw, sh = win.winfo_screenwidth(), win.winfo_screenheight()
         w = min(w, max(200, sw - _SCREEN_MARGIN_W))
         h = min(h, max(200, sh - _SCREEN_MARGIN_H))
-        x = min(max(0, win.winfo_x()), max(0, sw - w))
-        y = min(max(0, win.winfo_y()), max(0, sh - _TASKBAR_H - h))
+        x, y = win.winfo_x(), win.winfo_y()
+        if _overlaps_primary(x, y, w, h, sw, sh):
+            x = min(max(0, x), max(0, sw - w))
+            y = min(max(0, y), max(0, sh - _TASKBAR_H - h))
         win.geometry(f'{w}x{h}+{x}+{y}')
     except tk.TclError:
         pass
@@ -364,6 +377,8 @@ def keep_on_screen(win):
             return
         sw, sh = win.winfo_screenwidth(), win.winfo_screenheight()
         x0, y0 = win.winfo_x(), win.winfo_y()
+        if not _overlaps_primary(x0, y0, w, h, sw, sh):
+            return
         x = min(max(0, x0), max(0, sw - w))
         y = min(max(0, y0), max(0, sh - _TASKBAR_H - h))
         if (x, y) != (x0, y0):

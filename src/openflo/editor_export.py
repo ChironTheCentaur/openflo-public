@@ -5,6 +5,7 @@ template library (bundled + user templates). See editor_base.EditorMixin.
 """
 from __future__ import annotations
 
+import copy
 import json
 import logging
 import os
@@ -16,7 +17,7 @@ from .editor_base import EditorMixin
 from .errors import note
 from .export_stamp import corrections_for, export_metadata
 from .prefs import read_prefs
-from .theme import savefig_background
+from .theme import light_for_save, savefig_background
 from .ui_errors import show_error
 from .wsp_export import (
     copy_fcs_beside,
@@ -280,67 +281,86 @@ class ExportMixin(EditorMixin):
             'Active sample': self._active_sample or '—',
         }
         # Snapshot the LIVE plot to HTML on the Tk thread — self.fig is owned by
-        # the canvas, so it must not be rendered from the worker thread. Building
-        # the (heavy) stats + heatmap sections and writing the file then happen
-        # off-thread so the UI doesn't freeze for the seconds-to-tens-of-seconds
-        # a big report takes.
+        # the canvas, so it must not be rendered from the worker thread. Recolor
+        # dark previews light for the white report page, then restore the preview.
         try:
-            plot_html = figure_html(self.fig, alt='current plot')
+            unlight = light_for_save(self.fig)
+            try:
+                plot_html = figure_html(self.fig, alt='current plot')
+            finally:
+                unlight()
         except Exception as exc:  # noqa: BLE001 - noted; the report still builds with a placeholder for the plot
             note("report: plot not embedded", exc)
             plot_html = ('<p class="note">(plot could not be embedded)</p>')
 
+        sample_names = [n for n in self._sample_order if n in self._samples]
+        srows = [
+            {'Sample': n,
+             'Trial': self._sample_trial.get(n, ''),
+             'Events': len(self._samples[n].data),
+             'Gates': len(self._sample_gates.get(n, {})),
+             'Plotted': 'yes' if self._sample_plot_enabled.get(n) else ''}
+            for n in sample_names]
+        stats_want = {'Count', '%Parent', '%Total'}
+        try:
+            stats_snap = self._stats_snapshot(stats_want, samples=sample_names)
+        except Exception as exc:  # noqa: BLE001 - noted; one failing section must not stop the report
+            note("report: statistics snapshot failed", exc)
+            stats_snap = None
+        try:
+            heatmap_snap = self._report_heatmap_snapshot()
+        except Exception as exc:  # noqa: BLE001 - noted; one failing section must not stop the report
+            note("report: heatmap snapshot failed", exc)
+            heatmap_snap = None
+        try:
+            audit_entries = self._audit_log.entries()
+        except Exception as exc:  # noqa: BLE001 - noted; one failing section must not stop the report
+            note("report: audit snapshot failed", exc)
+            audit_entries = []
+
         def _build():
             sections = []
-            srows = []
-            for n in self._sample_order:
-                s = self._samples.get(n)
-                if s is None:
-                    continue
-                srows.append({
-                    'Sample': n,
-                    'Trial': self._sample_trial.get(n, ''),
-                    'Events': len(s.data),
-                    'Gates': len(self._sample_gates.get(n, {})),
-                    'Plotted': 'yes' if self._sample_plot_enabled.get(n) else ''})
             sections.append({'heading': 'Samples & gates',
                              'html': df_to_html_table(pd.DataFrame(srows))})
             sections.append({'heading': 'Current plot', 'html': plot_html})
-            try:
-                rows, cols = self._collect_stats_rows(
-                    {'Count', '%Parent', '%Total'})
-                if rows:
-                    disp = [c for c in cols if not c.startswith('__')]
-                    # A population that cannot be computed reads NA.
-                    df = pd.DataFrame(
-                        [{c: ('NA' if r.get('__unknown__') and c not in
-                              ('Sample', 'Population') else r.get(c))
-                          for c in disp} for r in rows])
-                    sections.append({'heading': 'Population statistics',
-                                     'html': df_to_html_table(df, max_rows=500)})
-            except Exception as exc:  # noqa: BLE001 - noted; one failing section must not stop the report
-                note("report: statistics section left out", exc)
-            try:
-                hm = self._report_heatmap_html()
-                if hm:
-                    sections.append({'heading': 'Cluster heatmap', 'html': hm})
-            except Exception as exc:  # noqa: BLE001 - noted; one failing section must not stop the report
-                note("report: heatmap section left out", exc)
-            try:
-                from .audit import _short
-                entries = self._audit_log.entries()
-                if entries:
+            if stats_snap is not None:
+                try:
+                    rows, cols = self._stats_rows_from_snapshot(
+                        stats_snap, stats_want)
+                    if rows:
+                        disp = [c for c in cols if not c.startswith('__')]
+                        # A population that cannot be computed reads NA.
+                        df = pd.DataFrame(
+                            [{c: ('NA' if r.get('__unknown__') and c not in
+                                  ('Sample', 'Population') else r.get(c))
+                              for c in disp} for r in rows])
+                        sections.append({
+                            'heading': 'Population statistics',
+                            'html': df_to_html_table(df, max_rows=500)})
+                except Exception as exc:  # noqa: BLE001 - noted; one failing section must not stop the report
+                    note("report: statistics section left out", exc)
+            if heatmap_snap is not None:
+                try:
+                    hm = self._report_heatmap_html(snapshot=heatmap_snap)
+                    if hm:
+                        sections.append({'heading': 'Cluster heatmap',
+                                         'html': hm})
+                except Exception as exc:  # noqa: BLE001 - noted; one failing section must not stop the report
+                    note("report: heatmap section left out", exc)
+            if audit_entries:
+                try:
+                    from .audit import _short
                     arows = [{'#': e['seq'], 'Time': e.get('time') or '',
                               'Action': e['action'],
                               'Details': ', '.join(
                                   f"{k}={_short(v)}"
                                   for k, v in e['details'].items())}
-                             for e in entries]
+                             for e in audit_entries]
                     sections.append({'heading': 'Provenance (audit trail)',
                                      'html': df_to_html_table(
                                          pd.DataFrame(arows))})
-            except Exception as exc:  # noqa: BLE001 - noted; one failing section must not stop the report
-                note("report: audit section left out", exc)
+                except Exception as exc:  # noqa: BLE001 - noted; one failing section must not stop the report
+                    note("report: audit section left out", exc)
             doc = build_html_report('OpenFlo analysis report', meta=meta,
                                     sections=sections, corrections=fixes)
             with open(path, 'w', encoding='utf-8') as f:
@@ -349,8 +369,7 @@ class ExportMixin(EditorMixin):
 
         def _done(n_sections):
             self._audit('report.export', path=path, sections=n_sections,
-                        samples=[n for n in self._sample_order
-                                 if n in self._samples])
+                        samples=list(sample_names))
             self.status_var.set(f"Report → {os.path.basename(path)}")
             try:
                 import webbrowser
@@ -459,6 +478,43 @@ class ExportMixin(EditorMixin):
                 + (f"\n  … and {more} more (see log)" if more else ''),
                 parent=self)
 
+    def _snapshot_wsp_records(self, names):
+        """Tk-thread snapshot of per-sample inputs for ``_export_flowjo_wsp`` so
+        the background writer never reads live editor dicts."""
+        records = []
+        for name in names:
+            sample = self._samples[name]
+            gates = copy.deepcopy(self._sample_gates.get(name, {}))
+            order = list(self._sample_gate_order.get(name, []))
+            gate_list = wsp_gate_list(gates, order)
+            data = getattr(sample, 'data', None)
+            data_snap = data.copy(deep=False) if data is not None else None
+            channels = list(data_snap.columns) if data_snap is not None else []
+            own = own_compensation(sample)
+            comp_set = bool(getattr(sample, 'comp_matrix', None) is not None
+                            and getattr(sample, 'comp_channels', None))
+            stored = copy.deepcopy(self._stored_transforms(name, sample))
+            stats_snap = (
+                self._stats_snapshot(
+                    {'Count'},
+                    gate_targets=[(name, g['id']) for g in gate_list])
+                if gate_list and data_snap is not None else [])
+            records.append({
+                'name': name,
+                'sample': sample,
+                'fcs_path': sample_fcs(sample),
+                'channels': channels,
+                'gate_list': gate_list,
+                'own': own,
+                'comp_set': comp_set,
+                'stored': stored,
+                'group': self._trial_for(name),
+                'events': len(data_snap) if data_snap is not None else None,
+                'set_number': getattr(sample, 'set_number', None),
+                'stats_snap': stats_snap,
+            })
+        return records
+
     def _export_flowjo_wsp(self):
         """Build a FlowJo-compatible .wsp from every loaded sample's gate
         tree. Each FlowSample becomes a SampleNode whose Subpopulations
@@ -507,16 +563,17 @@ class ExportMixin(EditorMixin):
         # it relative to itself, so the folder opens in FlowJo anywhere.
         copy_fcs = wsp_copy_fcs_enabled()
         names = [n for n in self._sample_order if n in self._samples]
+        records = self._snapshot_wsp_records(names)
+        fixes = corrections_for(self, names)
 
         def _build():
             from .wsp_writer import WspWriter
-            fcs_paths = {n: sample_fcs(self._samples[n]) for n in names}
+            fcs_paths = {r['name']: r['fcs_path'] for r in records}
             missing: list[str] = []
             if copy_fcs:
                 fcs_paths, missing = copy_fcs_beside(fcs_paths, path)
             w = WspWriter(cytometer='OpenFlo')
-            w.corrections = corrections_for(
-                self, [n for n in self._sample_order if n in self._samples])
+            w.corrections = fixes
             total = 0
             # Compensation: each sample carries the matrix OpenFlo applied to
             # it (FlowJo applies a per-sample matrix as given), and WspWriter
@@ -524,48 +581,38 @@ class ExportMixin(EditorMixin):
             # workspace-wide: whether FlowJo would apply such a matrix to a
             # sample that has none of its own is not known.
             comp_set = False
-            for name in self._sample_order:
-                if name not in self._samples:
-                    continue
-                sample = self._samples[name]
-                gates  = self._sample_gates.get(name, {})
-                if (getattr(sample, 'comp_matrix', None) is not None
-                        and getattr(sample, 'comp_channels', None)):
+            for rec in records:
+                name = rec['name']
+                if rec['comp_set']:
                     comp_set = True
-                # Gates with no FlowJo geometry are dropped (see the lossy
-                # note), a gate under one put under its nearest kept
-                # ancestor; booleans go out as AndNode / OrNode / NotNode
-                # unless FlowJo cannot express them.
-                gate_list = wsp_gate_list(
-                    gates, self._sample_gate_order.get(name, []))
-                data = getattr(sample, 'data', None)
-                channels = list(data.columns) if data is not None else []
-                own = own_compensation(sample)
+                gate_list = rec['gate_list']
+                own = rec['own']
                 own_c, own_m = own if own else (None, None)
                 # Gates are kept in the sample's stored (e.g. logicle)
                 # coordinates; FlowJo wants linear scale units.
-                stored = self._stored_transforms(name, sample)
                 unknown_fns = self._match_unknown_scales(
-                    sample, stored, gate_list, own_c, own_m)
+                    rec['sample'], rec['stored'], gate_list, own_c, own_m)
                 # Each population's count as Statistics shows it; one that
                 # cannot be computed is NaN there and goes out with none.
-                counts = ({r['__gid__']: r['Count'] for r in self._sample_rows(
-                               name, {'Count'},
-                               select=[g['id'] for g in gate_list])}
-                          if gate_list and data is not None else {})
+                if rec['stats_snap']:
+                    rows, _ = self._stats_rows_from_snapshot(
+                        rec['stats_snap'], {'Count'})
+                    counts = {r['__gid__']: r['Count'] for r in rows}
+                else:
+                    counts = {}
                 w.add_sample(
                     name=name,
                     # The raw FCS, also for a sample restored from a
                     # processed CSV (FlowJo cannot open the CSV), or its
                     # copy beside the workspace.
                     fcs_path=fcs_paths[name],
-                    channels=channels,
+                    channels=rec['channels'],
                     gates=gate_list,
                     compensation=own,
-                    transforms=stored, unknown_fns=unknown_fns,
-                    group=self._trial_for(name), counts=counts,
-                    events=len(data) if data is not None else None,
-                    set_number=getattr(sample, 'set_number', None),
+                    transforms=rec['stored'], unknown_fns=unknown_fns,
+                    group=rec['group'], counts=counts,
+                    events=rec['events'],
+                    set_number=rec['set_number'],
                     # A file not copied keeps its absolute path: named
                     # alone, FlowJo would open any file of that name
                     # beside the workspace instead of asking for it.
@@ -580,8 +627,7 @@ class ExportMixin(EditorMixin):
         def _done(res):
             total, comp_set, n_warn, scale_notes, n_copied, missing = res
             self._audit('wsp.export', path=path, n_gates=total,
-                        samples=[n for n in self._sample_order
-                                 if n in self._samples])
+                        samples=list(names))
             comp_note = ' + spillover' if comp_set else ''
             # Each warning (an ellipse sent as a polygon, a lower edge FlowJo
             # treats as open) is logged by WspWriter; the status bar counts them.
@@ -590,7 +636,7 @@ class ExportMixin(EditorMixin):
             fcs_note = (f" + {n_copied} FCS file(s) beside it"
                         if copy_fcs else '')
             self.status_var.set(
-                f"Exported {len(self._samples)} sample(s) / {total} gate(s)"
+                f"Exported {len(records)} sample(s) / {total} gate(s)"
                 f"{comp_note}{fcs_note} → {os.path.basename(path)}"
                 f"{warn_note}")
             if missing:

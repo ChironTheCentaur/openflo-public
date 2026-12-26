@@ -457,11 +457,16 @@ class View3DWindow(ToolWindow):
                 target, vals, [self.sample_var.get()])]
             return v3.category_colors(vals, pal)
         if mode == 'gate' and target in self._gate_map:
+            from .group_palettes import safe_gate_color
+            from .theme import gate_look
             gid = self._gate_map[target]
             name = self.sample_var.get()
             inside = ed._plotcache_mask(name, gid)[self._frame_rows]
             g = (ed._sample_gates.get(name) or {}).get(gid) or {}
-            return v3.gate_colors(inside, g.get('color') or current_palette()['accent'])
+            col = g.get('color') or current_palette()['accent']
+            if gate_look()[0]:
+                col = safe_gate_color(col) or col
+            return v3.gate_colors(inside, col)
         return v3.density_colors(pts, density_cmap())
 
     # ── drawing ──────────────────────────────────────────────────────────

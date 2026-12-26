@@ -90,7 +90,7 @@ class _CuPyProvider:
         cp = self._cp
         a = cp.asarray(values, dtype=cp.float32)
         b = cp.asarray(inv_t, dtype=cp.float32)
-        return cp.asnumpy(a @ b).astype(np.asarray(values).dtype, copy=False)
+        return cp.asnumpy(a @ b).astype(np.float64, copy=False)
 
     def interp(self, x, xgrid, ygrid):
         cp = self._cp
@@ -120,7 +120,7 @@ class _TorchProvider:
         a = self._t(values)
         b = self._t(inv_t)
         out = (a @ b).detach().to("cpu").numpy()
-        return out.astype(np.asarray(values).dtype, copy=False)
+        return out.astype(np.float64, copy=False)
 
     def interp(self, x, xgrid, ygrid):
         # np.interp for a strictly-increasing xgrid: bracket each x and lerp,
@@ -277,8 +277,9 @@ def enabled() -> bool:
 
 def compensate(values, inv_t):
     """``values @ inv_t`` — the compensation matmul. GPU (float32) when enabled,
-    else the exact numpy path. ``values`` is (N, C); returns a host array of the
-    same dtype as ``values``."""
+    else the exact numpy path. ``values`` is (N, C); returns a float64 host
+    array (never truncating/wrapping negative compensated values back to
+    integer FCS input dtypes)."""
     if _enabled:
         prov = _resolve_provider()
         if prov is not None:

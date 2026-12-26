@@ -598,8 +598,8 @@ def test_export_wsp_writes_only_samples_whose_file_is_in_the_folder(
 def test_the_workspace_leaves_out_what_flowjo_cannot_hold_and_keeps_the_rest(
         tmp_path):
     # A NOT over two gates (FlowJo's NotNode takes one) with a gate under
-    # it: the NOT is left out and the gate under it moves up to the NOT's
-    # own parent, as the editor's File > Export FlowJo .wsp does.
+    # it: both the filtering NOT and its descendant are left out (promoting
+    # the child to `cells` would silently inflate its count in FlowJo).
     doc, name, cells, pos, mid = gated_doc(tmp_path)
     nb = doc.add_gate(name, {'kind': 'boolean', 'op': 'not',
                              'operands': [pos, mid], 'name': 'neither'},
@@ -607,10 +607,9 @@ def test_the_workspace_leaves_out_what_flowjo_cannot_hold_and_keeps_the_rest(
     doc.add_gate(name, {'kind': 'threshold', 'channel': 'FL3-A',
                         'value': 0.2, 'name': 'under'}, nb)
     r = doc.export_wsp(str(tmp_path / 'o.wsp'))
-    assert (r['gates'], r['left_out']) == (4, 1)
+    assert (r['gates'], r['left_out']) == (3, 2)
     back = Document()
     s = back.import_wsp(str(tmp_path / 'o.wsp'))['samples'][0]
     tree = back.gate_tree(s)
     assert [g['name'] for g in tree] == ['cells']
-    assert [g['name'] for g in tree[0]['children']] == ['FL1+', 'FL2 mid',
-                                                        'under']
+    assert [g['name'] for g in tree[0]['children']] == ['FL1+', 'FL2 mid']

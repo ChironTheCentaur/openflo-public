@@ -726,6 +726,7 @@ class ToolsMixin(EditorMixin):
         self._data_changed([n for n, smp in self._samples.items()
                             if smp is sample])
         self._undo_barrier(f"the compensation of '{name}'")
+        self._audit('compensate', sample=name, channels=list(channels))
         note = ''
         if n_unknown:
             note += (f"{n_unknown} event(s) in '{name}' have a log-scale "
@@ -780,6 +781,7 @@ class ToolsMixin(EditorMixin):
             self._data_changed([n for n, smp in self._samples.items()
                                 if smp is sample])
             self._undo_barrier(f"the compensation of '{name}'")
+            self._audit('compensate', sample=name, channels=list(channels))
             return True, (f"(rebuilt from "
                           f"{os.path.basename(str(sample.source_fcs))})")
         except Exception as exc:  # noqa: BLE001 - reload failure is returned as a not-applied message for the caller

@@ -16,10 +16,11 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+from collections.abc import Mapping
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
-    from collections.abc import Mapping, Sequence
+    from collections.abc import Sequence
     from typing import Any
 
 
@@ -77,48 +78,85 @@ def _manifest_only(record):
 def sign_manifest(record: Mapping[str, Any], signer: object, meaning: object,
                   time: str) -> dict[str, Any]:
     """Append an electronic signature to a manifest/record. The signature
-    stores the SHA-256 of the manifest content (excluding signatures), so it is
-    invalidated by any later change to the data/audit/version. Returns a new
-    record dict (the input is not mutated).
+    stores the SHA-256 of the manifest content (excluding signatures) plus a
+    ``signature_sha256`` binding ``signer``, ``meaning``, ``time`` and
+    ``manifest_sha256`` together, so a later edit to the data/audit/version
+    or to the signature fields that leaves the hashes alone is detected.
+    The hashes are unkeyed: someone who edits a record and recomputes them
+    is not detected (that needs a keyed or public-key signature). Returns a
+    new record dict (the input is not mutated).
 
     SCOPE — what a signature does and does not cover. Excluding ``signatures``
     from the hash is what makes CO-SIGNING work: Bob signing must not
     invalidate Alice's signature. The cost is that the signature LIST itself is
     not integrity-protected, so **removing** a signature is not detectable —
     ``verify_record`` will report the remaining ones as valid. Altering the
-    manifest, the audit trail, the version or any signed file IS detected, as
-    is altering a signature's own recorded hash.
+    manifest, the audit trail, the version, any signed file, or a signature's
+    own metadata IS detected, unless the hashes were recomputed to match.
 
     Closing that gap means chaining (each signature covering the manifest plus
     all prior signatures), which would invalidate every record signed to date —
     a deliberate migration, not a silent change. Documented here so the
     guarantee is not assumed to be wider than it is.
     """
+    if not isinstance(record, Mapping):
+        raise ValueError("Compliance record must be a mapping.")
     manifest = _manifest_only(record)
-    sig = {'signer': str(signer), 'meaning': str(meaning), 'time': time,
-           'manifest_sha256': sha256_obj(manifest)}
+    sig_core = {'signer': str(signer), 'meaning': str(meaning), 'time': time,
+                'manifest_sha256': sha256_obj(manifest)}
+    sig = {**sig_core, 'signature_sha256': sha256_obj(sig_core)}
     return {**manifest, 'signatures': [*record.get('signatures', []), sig]}
 
 
-def verify_record(record: Mapping[str, Any]) -> dict[str, Any]:
-    """Recompute the manifest hash and re-hash any still-present files, and
-    check every signature against it. Returns::
+def verify_record(record: Mapping[str, Any],
+                  audit_entries: Sequence[Any] | None = None) -> dict[str, Any]:
+    """Recompute the manifest hash and re-hash any signed files, and check
+    every signature (and optional ``audit_entries``) against it. Returns::
 
         {manifest_sha256, signatures:[{signer, meaning, time, valid}],
-         files_ok:{name: bool}, all_valid: bool}
+         files_ok:{name: bool}, unhashed:[name, ...], audit_ok: bool|None,
+         all_valid: bool}
 
-    ``valid`` is False for a signature whose recorded hash no longer matches —
-    i.e. the signed analysis was altered after signing (tamper detected)."""
+    ``valid`` is False for a signature whose manifest hash or signature
+    metadata hash no longer matches — i.e. the signed record was altered after
+    signing (tamper detected). Raises ``ValueError`` for malformed records."""
+    if not isinstance(record, Mapping):
+        raise ValueError("Compliance record must be a JSON object.")
+    raw_sigs = record.get('signatures', [])
+    if not isinstance(raw_sigs, list):
+        raise ValueError("Compliance record 'signatures' must be a list.")
+    files_val = record.get('files')
+    raw_files = {} if files_val is None else files_val
+    if not isinstance(raw_files, Mapping):
+        raise ValueError("Compliance record 'files' must be an object.")
     current = sha256_obj(_manifest_only(record))
     sigs = []
-    for s in record.get('signatures', []):
+    for s in raw_sigs:
+        if not isinstance(s, Mapping):
+            raise ValueError("Each signature entry must be an object.")
+        manifest_ok = s.get('manifest_sha256') == current
+        sig_ok = True
+        if 'signature_sha256' in s:
+            sig_core = {
+                'signer': s.get('signer'),
+                'meaning': s.get('meaning'),
+                'time': s.get('time'),
+                'manifest_sha256': s.get('manifest_sha256'),
+            }
+            sig_ok = s.get('signature_sha256') == sha256_obj(sig_core)
         sigs.append({'signer': s.get('signer'), 'meaning': s.get('meaning'),
                      'time': s.get('time'),
-                     'valid': s.get('manifest_sha256') == current})
+                     'valid': bool(manifest_ok and sig_ok)})
     files_ok = {}
-    for name, info in (record.get('files') or {}).items():
+    unhashed: list[str] = []
+    for name, info in raw_files.items():
+        if not isinstance(info, Mapping):
+            raise ValueError(f"File entry {name!r} must be an object.")
         path, want = info.get('path'), info.get('sha256')
+        if path is not None and not isinstance(path, str):
+            raise ValueError(f"File entry {name!r} path must be a string.")
         if not want:
+            unhashed.append(str(name))
             continue
         # A file that was signed but is now missing/moved is a change the record
         # must surface — treat absence as a FAILED check (fail-closed), not a
@@ -126,10 +164,15 @@ def verify_record(record: Mapping[str, Any]) -> dict[str, Any]:
         # and all([]) == True would wrongly report the record as valid.
         files_ok[name] = bool(path) and os.path.isfile(path) and \
             sha256_file(path) == want
+    audit_ok: bool | None = None
+    if audit_entries is not None:
+        audit_ok = (record.get('audit_sha256') == sha256_obj(list(audit_entries)))
     all_valid = (bool(sigs) and all(s['valid'] for s in sigs)
-                 and all(files_ok.values()))
+                 and all(files_ok.values()) and not unhashed
+                 and (audit_ok is not False))
     return {'manifest_sha256': current, 'signatures': sigs,
-            'files_ok': files_ok, 'all_valid': all_valid}
+            'files_ok': files_ok, 'unhashed': unhashed,
+            'audit_ok': audit_ok, 'all_valid': all_valid}
 
 
 def record_to_markdown(record: Mapping[str, Any]) -> str:

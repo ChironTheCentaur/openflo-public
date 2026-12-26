@@ -227,12 +227,21 @@ def _refuse(archive_path, why) -> NoReturn:
 
 
 def _read_manifest(zf, archive_path):
+    import zlib
     info = zf.getinfo(MANIFEST)
     if info.file_size > MAX_MANIFEST_BYTES:
         _refuse(archive_path, "has a project description too large to be "
                 "one OpenFlo wrote")
     try:
-        manifest = json.loads(zf.read(MANIFEST).decode('utf-8'))
+        with zf.open(info) as fh:
+            raw = fh.read(MAX_MANIFEST_BYTES + 1)
+    except (zipfile.BadZipFile, zlib.error, EOFError, RuntimeError, OSError):
+        _refuse(archive_path, "has an unreadable project description")
+    if len(raw) > MAX_MANIFEST_BYTES:
+        _refuse(archive_path, "has a project description too large to be "
+                "one OpenFlo wrote")
+    try:
+        manifest = json.loads(raw.decode('utf-8'))
     except (ValueError, UnicodeDecodeError):
         _refuse(archive_path, "has an unreadable project description")
     if not isinstance(manifest, dict):

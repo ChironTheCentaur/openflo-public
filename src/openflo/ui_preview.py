@@ -250,8 +250,10 @@ class QuickPreviewDialog(tk.Toplevel):
             ax = self._fig.add_subplot(111)
             self._ax = ax
 
+            from .group_palettes import safe_gate_color
             from .prefs import load_density_binned
-            _preview.density_scatter(ax, x, y, alpha=0.5,
+            from .theme import density_cmap, gate_look
+            _preview.density_scatter(ax, x, y, alpha=0.5, cmap=density_cmap(),
                                      binned=load_density_binned())
 
             def _disp(col):
@@ -265,7 +267,9 @@ class QuickPreviewDialog(tk.Toplevel):
             ax.set_title(self._sample.name)
 
             if xthr is not None or ythr is not None:
-                _preview.add_threshold_lines(ax, xthr, ythr)
+                thr_col = safe_gate_color('red') if gate_look()[0] else 'red'
+                _preview.add_threshold_lines(ax, xthr, ythr,
+                                             color=thr_col or 'red')
             # Percentages for whichever thresholds exist: four quadrants
             # when both gate lines are present, a two-way split when only
             # one is, nothing when neither. The helper owns that decision

@@ -62,23 +62,72 @@ def _windows_number_format() -> tuple[str, str] | None:
     return sep, dec
 
 
+# Locale prefixes (language or language_territory) whose decimal mark is ','
+# rather than '.'. Checked thread-safely from LC_ALL / LC_NUMERIC / LANG
+# without mutating the process-wide C locale via locale.setlocale.
+_DOT_DECIMAL_TERRITORIES = frozenset({
+    'US', 'GB', 'AU', 'NZ', 'MX', 'JP', 'CN', 'TW', 'KR', 'HK', 'SG',
+    'IN', 'IL', 'PH', 'MY', 'TH', 'CH', 'IE', 'NG', 'KE', 'PK', 'EG',
+})
+_COMMA_DECIMAL_LANGS = frozenset({
+    'de', 'fr', 'es', 'it', 'pt', 'nl', 'pl', 'ru', 'sv', 'da', 'fi',
+    'nb', 'nn', 'no', 'cs', 'sk', 'hu', 'ro', 'bg', 'hr', 'sr', 'sl',
+    'et', 'lv', 'lt', 'el', 'tr', 'uk', 'vi', 'id', 'ca', 'eu', 'gl',
+    'is', 'sq', 'bs', 'mk', 'be', 'kk', 'az', 'ka', 'hy', 'af',
+})
+_FORMULA_TRIGGERS = ('=', '+', '-', '@', '\t', '\r')
+
+
+def _is_numeric_text(text: str) -> bool:
+    """True when ``text`` parses as a plain finite number (with '.' or ','
+    decimal mark), such as ``'-12.5'`` or ``'-1e-05'``."""
+    s = text.strip()
+    if not s or '_' in s:
+        return False
+    try:
+        v = float(s.replace(',', '.'))
+    except ValueError:
+        return False
+    return math.isfinite(v)
+
+
+def neutralize_formula(text: str) -> str:
+    """Prefix text cells that spreadsheets interpret as formulas (leading
+    ``=``, ``+``, ``-``, ``@``, tab or CR) with a single quote so untrusted
+    FCS metadata / gate names cannot execute formulas in Excel or Calc.
+    Plain negative/positive numeric strings like ``'-1e-05'`` pass unchanged."""
+    if not text:
+        return text
+    stripped = text.lstrip(' \t\r\n\v\f')
+    if text[0] in _FORMULA_TRIGGERS or (
+            stripped and stripped[0] in _FORMULA_TRIGGERS):
+        if _is_numeric_text(text):
+            return text
+        return "'" + text
+    return text
+
+
 def _locale_decimal_mark() -> str:
-    """The decimal mark of the user's locale (macOS and Linux)."""
-    import locale
-    try:
-        prev = locale.setlocale(locale.LC_NUMERIC)
-    except locale.Error:
+    """The decimal mark of the user's locale (macOS and Linux), determined
+    thread-safely from locale environment variables without mutating the
+    process-wide C locale."""
+    raw = (os.environ.get('LC_ALL') or os.environ.get('LC_NUMERIC')
+           or os.environ.get('LANG') or '').strip()
+    if not raw:
         return '.'
-    try:
-        locale.setlocale(locale.LC_NUMERIC, '')
-        return str(locale.localeconv().get('decimal_point') or '.')
-    except locale.Error:
+    tag = raw.split('.', 1)[0].split('@', 1)[0].replace('-', '_')
+    if not tag or tag.upper() in ('C', 'POSIX'):
         return '.'
-    finally:
-        try:
-            locale.setlocale(locale.LC_NUMERIC, prev)
-        except locale.Error:
-            pass
+    parts = tag.split('_')
+    lang = parts[0].lower()
+    terr = parts[1].upper() if len(parts) > 1 else ''
+    if lang == 'en':
+        return '.'
+    if terr in _DOT_DECIMAL_TERRITORIES:
+        return '.'
+    if lang in _COMMA_DECIMAL_LANGS:
+        return ','
+    return '.'
 
 
 def system_csv_format() -> tuple[str, str]:
@@ -123,7 +172,8 @@ def format_cell(value: Any, decimal: str = '.', na_rep: str = NA) -> str:
     """One cell as text, with the given decimal mark on real numbers.
 
     Numbers keep full precision (``repr``), so nothing is rounded away on
-    the way to Excel; integers and text are written unchanged."""
+    the way to Excel; integers are written unchanged and formula-like text
+    cells are neutralized for spreadsheet safety."""
     try:
         import numpy as np
         if isinstance(value, np.generic):
@@ -134,10 +184,14 @@ def format_cell(value: Any, decimal: str = '.', na_rep: str = NA) -> str:
         return na_rep
     if isinstance(value, bool):
         return str(value)
+    if isinstance(value, NumberText):
+        return value.replace('.', decimal) if decimal != '.' else str(value)
     if isinstance(value, float):
         text = repr(value)
         return text.replace('.', decimal) if decimal != '.' else text
-    return str(value)
+    if isinstance(value, int):
+        return str(value)
+    return neutralize_formula(str(value))
 
 
 def write_rows_csv(path: str, header: Sequence[Any],
@@ -219,10 +273,13 @@ class StyledCsvWriter:
                         else csv.writer(fh, **csv_kwargs))
 
     def _cell(self, value: Any) -> Any:
+        if isinstance(value, NumberText):
+            return (value.replace('.', self.decimal)
+                    if self.decimal != '.' else value)
+        if isinstance(value, str):
+            return neutralize_formula(value)
         if self.decimal == '.':
             return value
-        if isinstance(value, NumberText):
-            return value.replace('.', self.decimal)
         try:
             import numpy as np
             real = isinstance(value, (float, np.floating))
@@ -233,9 +290,8 @@ class StyledCsvWriter:
 
     def writerow(self, row: Any) -> Any:
         """Write one row (a sequence, or a dict in DictWriter mode), with real
-        numbers in the style's decimal mark; returns the underlying writer's result."""
-        if self.decimal == '.':
-            return self._w.writerow(row)
+        numbers in the style's decimal mark and formula-like text cells
+        neutralized; returns the underlying writer's result."""
         if self._dict:
             return self._w.writerow({k: self._cell(v) for k, v in row.items()})
         return self._w.writerow([self._cell(v) for v in row])
@@ -246,8 +302,12 @@ class StyledCsvWriter:
             self.writerow(r)
 
     def writeheader(self) -> Any:
-        """Write the field-name header row (DictWriter mode only)."""
-        return self._w.writeheader()
+        """Write the field-name header row (DictWriter mode only), with
+        formula-like column names neutralized."""
+        fields = getattr(self._w, 'fieldnames', None)
+        if fields is None:
+            return self._w.writeheader()
+        return self._w.writerow({k: self._cell(k) for k in fields})
 
 
 def write_styled_rows(path: str, rows: Iterable[Sequence[Any]], *,
@@ -258,29 +318,78 @@ def write_styled_rows(path: str, rows: Iterable[Sequence[Any]], *,
         StyledCsvWriter(f, style).writerows(rows)
 
 
-def frame_to_csv(df, path: str, *, style: str | None = None,
-                 **to_csv_kwargs: Any) -> None:
+def _sanitize_frame_strings(df, dec: str = '.'):
+    """Return a copy of ``df`` with formula-like string cells, headers,
+    categorical values and index labels neutralized (and floats in object
+    columns formatted with ``dec`` when ``dec != '.'``)."""
+    import numpy as np
+    import pandas as pd
+
+    def _clean(values):
+        out = []
+        for v in values:
+            if isinstance(v, NumberText):
+                out.append(v.replace('.', dec) if dec != '.' else str(v))
+            elif isinstance(v, str):
+                out.append(neutralize_formula(v))
+            elif (dec != '.' and isinstance(v, (float, np.floating))
+                  and not _is_missing(v)):
+                out.append(str(v).replace('.', dec))
+            else:
+                out.append(v)
+        return out
+
+    def _sanitize_index(idx):
+        names = [neutralize_formula(nm) if isinstance(nm, str) else nm
+                 for nm in idx.names]
+        if isinstance(idx, pd.MultiIndex):
+            arrays = []
+            for i in range(idx.nlevels):
+                lv = idx.get_level_values(i)
+                dt = lv.dtype
+                if (pd.api.types.is_object_dtype(dt)
+                        or pd.api.types.is_string_dtype(dt)
+                        or isinstance(dt, pd.CategoricalDtype)):
+                    arrays.append(_clean(lv))
+                else:
+                    arrays.append(lv)
+            return pd.MultiIndex.from_arrays(arrays, names=names)
+        dt = idx.dtype
+        name = names[0] if names else None
+        if (pd.api.types.is_object_dtype(dt)
+                or pd.api.types.is_string_dtype(dt)
+                or isinstance(dt, pd.CategoricalDtype)):
+            return pd.Index(_clean(idx), name=name)
+        if name != idx.name:
+            return idx.rename(name)
+        return idx
+
+    cols = []
+    for i in range(df.shape[1]):
+        ser = df.iloc[:, i]
+        dt = ser.dtype
+        if (pd.api.types.is_object_dtype(dt)
+                or pd.api.types.is_string_dtype(dt)
+                or isinstance(dt, pd.CategoricalDtype)):
+            cols.append(pd.Series(_clean(ser), index=df.index, name=ser.name))
+        else:
+            cols.append(ser.copy())
+    out = (pd.concat(cols, axis=1) if cols else df.copy())
+    out.columns = _sanitize_index(df.columns)
+    out.index = _sanitize_index(out.index)
+    return out
+
+
+def frame_to_csv(df, path: Any, *, style: str | None = None,
+                 sanitize: bool = True, **to_csv_kwargs: Any) -> None:
     """``df.to_csv(path, **to_csv_kwargs)`` in a CSV style. pandas gives float
     columns the decimal mark itself; a float in a mixed (object) column is
-    given it here, so a column with a blank in it is styled too."""
+    given it here, and formula-like text cells are neutralized unless
+    ``sanitize=False`` (used only for internal raw data sidecars)."""
     style = csv_style() if style is None else style
     sep, dec, enc = pandas_csv_format(style)
-    if dec != '.':
-        import numpy as np
-        import pandas as pd
-
-        def styled(values):
-            # As pandas writes a float in an object column, with the mark.
-            return [str(v).replace('.', dec)
-                    if isinstance(v, (float, np.floating))
-                    and not _is_missing(v) else v
-                    for v in values]
-        df = df.copy()
-        for col in [c for c in df.columns
-                    if pd.api.types.is_object_dtype(df[c])]:
-            df[col] = styled(df[col])
-        if pd.api.types.is_object_dtype(df.index):
-            df.index = pd.Index(styled(df.index), name=df.index.name)
+    if sanitize:
+        df = _sanitize_frame_strings(df, dec=dec)
     df.to_csv(path, sep=sep, decimal=dec, encoding=enc, **to_csv_kwargs)
 
 
@@ -333,20 +442,23 @@ def write_workbook(path: str, sheets: Mapping[str, Any], *,
         for title, df in sheets.items():
             nm = sheet_name(title, names)
             names.append(nm)
-            df.to_excel(xw, sheet_name=nm, index=False, na_rep=na_rep)
+            safe_df = _sanitize_frame_strings(df)
+            safe_df.to_excel(xw, sheet_name=nm, index=False, na_rep=na_rep)
             ws = xw.sheets[nm]
             ws.freeze_panes = 'A2'
-            for i, col in enumerate(df.columns, start=1):
+            for i, col in enumerate(safe_df.columns, start=1):
                 width = max([len(str(col))]
-                            + [len(format_cell(v)) for v in df[col].head(200)])
+                            + [len(format_cell(v))
+                               for v in safe_df[col].head(200)])
                 ws.column_dimensions[_col_letter(i)].width = min(
                     60, max(8, width + 2))
         if about:
             nm = sheet_name('About', names)
             names.append(nm)
-            pd.DataFrame({'Item': list(about.keys()),
-                          'Value': [str(v) for v in about.values()]}
-                         ).to_excel(xw, sheet_name=nm, index=False)
+            pd.DataFrame({
+                'Item': [neutralize_formula(str(k)) for k in about],
+                'Value': [neutralize_formula(str(v)) for v in about.values()],
+            }).to_excel(xw, sheet_name=nm, index=False)
         set_workbook_properties(xw.book, corrections)
     return names
 
@@ -410,6 +522,19 @@ def is_excel_path(path: str) -> bool:
 EXCEL_MAX_ROWS = 1_048_576
 
 
+def _read_csv_for_workbook(path: str):
+    """Read a CSV written in either standard (``,`` / ``.``) or semicolon
+    (``;`` / ``,``, UTF-8 BOM) style."""
+    import pandas as pd
+    with open(path, 'rb') as fh:
+        head = fh.read(4096)
+    first_line = head.decode('utf-8-sig', errors='replace').splitlines()[:1]
+    header = re.sub(r'"(?:""|[^"])*"', '', first_line[0]) if first_line else ''
+    if ';' in header and ',' not in header:
+        return pd.read_csv(path, sep=';', decimal=',', encoding='utf-8-sig')
+    return pd.read_csv(path, encoding='utf-8-sig')
+
+
 def csvs_to_workbook(out_dir: str, path: str, *,
                      since: float | None = None,
                      max_bytes: int = 50 * 1024 * 1024
@@ -421,7 +546,6 @@ def csvs_to_workbook(out_dir: str, path: str, *,
     so a re-run does not sweep in old tables. Per-event exports are too big
     for a sheet and are left out by size (``max_bytes``) or by Excel's row
     limit. Returns (files included, files left out with the reason)."""
-    import pandas as pd
     found: list[str] = []
     for root, _dirs, files in os.walk(out_dir):
         for fn in sorted(files):
@@ -443,7 +567,7 @@ def csvs_to_workbook(out_dir: str, path: str, *,
             skipped.append(f"{rel}: too large for a sheet")
             continue
         try:
-            df = pd.read_csv(f)
+            df = _read_csv_for_workbook(f)
         except Exception as exc:                         # noqa: BLE001 - a CSV that will not parse is listed as skipped with its error; the other sheets are still written
             skipped.append(f"{rel}: could not be read ({exc})")
             continue

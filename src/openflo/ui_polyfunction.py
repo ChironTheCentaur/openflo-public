@@ -35,7 +35,8 @@ def bar_order(labels, show_negative=False):
     return [(p, combination_name(labels, p)) for p in pats]
 
 
-def draw_polyfunctionality(fig, rows, labels, show_negative=False):
+def draw_polyfunctionality(fig, rows, labels, show_negative=False,
+                           ink='black'):
     """Draw bars (mean % of parent per group, a dot per sample), the +/-
     grid under them, and a pie per group of how many gates each positive
     event is in. Returns the axes ``(bars, grid, [pies])``."""
@@ -49,16 +50,16 @@ def draw_polyfunctionality(fig, rows, labels, show_negative=False):
     ax = fig.add_subplot(gs[0, :3])
     grid = fig.add_subplot(gs[1, :3], sharex=ax)
     x = np.arange(len(order))
-    _draw_bars(ax, rows, groups, order, means, x)
-    _draw_sign_grid(grid, labels, order, x)
-    pies = _draw_pies(fig, gs, rows, groups, labels)
+    _draw_bars(ax, rows, groups, order, means, x, ink=ink)
+    _draw_sign_grid(grid, labels, order, x, ink=ink)
+    pies = _draw_pies(fig, gs, rows, groups, labels, ink=ink)
     fig.tight_layout()
     return ax, grid, pies
 
 
-def _draw_bars(ax, rows, groups, order, means, x):
+def _draw_bars(ax, rows, groups, order, means, x, ink='black'):
     """The bars: one per group and combination at the group's mean % of
-    parent, a black dot per sample with a finite value, and the legend
+    parent, a dot per sample with a finite value, and the legend
     when there are groups to tell apart."""
     n_g = len(groups)
     width = 0.8 / n_g
@@ -73,14 +74,14 @@ def _draw_bars(ax, rows, groups, order, means, x):
                    and r['% of parent'] == r['% of parent']]
             if pts:
                 ax.plot([x[j] + off] * len(pts), pts, 'o', ms=3,
-                        color='black', alpha=0.6)
+                        color=ink, alpha=0.6)
     ax.set_ylabel('% of parent')
     ax.tick_params(axis='x', labelbottom=False)
     if n_g > 1 or groups[0]:
         ax.legend(fontsize=8, frameon=False)
 
 
-def _draw_sign_grid(grid, labels, order, x):
+def _draw_sign_grid(grid, labels, order, x, ink='black'):
     """The +/- grid under the bars: a dot where a combination is positive
     for a gate, a dash where it is negative, one row per gate (the first
     gate on top)."""
@@ -88,7 +89,7 @@ def _draw_sign_grid(grid, labels, order, x):
         yk = len(labels) - 1 - k
         for j, (p, _name) in enumerate(order):
             grid.plot(x[j], yk, 'o' if p[k] else '_', ms=6 if p[k] else 8,
-                      color='black' if p[k] else 'grey')
+                      color=ink if p[k] else 'grey')
     grid.set_yticks(range(len(labels)))
     grid.set_yticklabels(list(reversed(labels)), fontsize=8)
     grid.set_ylim(-0.6, len(labels) - 0.4)
@@ -97,7 +98,7 @@ def _draw_sign_grid(grid, labels, order, x):
         grid.spines[side].set_visible(False)
 
 
-def _draw_pies(fig, gs, rows, groups, labels):
+def _draw_pies(fig, gs, rows, groups, labels, ink='black'):
     """One pie per group, in the gridspec's columns after the bars, of how
     many gates the group's positive events are in (mean over the samples
     with finite fractions); a 'no positive events' note instead when there
@@ -114,10 +115,10 @@ def _draw_pies(fig, gs, rows, groups, labels):
         if pos.size and pos.sum() > 0:
             pa.pie(pos / pos.sum(), colors=_PIE_COLORS[1:len(pos) + 1],
                    labels=[str(k) for k in range(1, len(pos) + 1)],
-                   textprops={'fontsize': 8})
+                   textprops={'fontsize': 8, 'color': ink})
         else:
             pa.text(0.5, 0.5, 'no positive events', ha='center',
-                    va='center', fontsize=8, transform=pa.transAxes)
+                    va='center', fontsize=8, color=ink, transform=pa.transAxes)
             pa.axis('off')
         pa.set_title(f"{grp or 'All samples'}\ngates positive", fontsize=8)
         pies.append(pa)
@@ -179,16 +180,19 @@ class PolyfunctionWindow(ToolWindow):
         tip(editor, fig_b, "Save the bars and pies as an image.")
         tip(editor, tab_b, "Save every sample's count and % of parent for each "
             "combination as CSV; NA where it cannot be computed.")
-        _frame, self.fig, self.canvas = figure_panel(self, figsize=(9.5, 5.5),
-                                                     dark=False)
+        _frame, self.fig, self.canvas = figure_panel(self, figsize=(9.5, 5.5))
         self.redraw()
 
     def redraw(self):
         """Redraw the combination chart; does nothing when there are no labels."""
+        from .theme import match_dialog, plot_ink
         if not self.labels:
+            match_dialog(self.fig, self)
             return
         draw_polyfunctionality(self.fig, self.rows, self.labels,
-                               show_negative=bool(self.neg_var.get()))
+                               show_negative=bool(self.neg_var.get()),
+                               ink=plot_ink(self))
+        match_dialog(self.fig, self)
         self.canvas.draw_idle()
 
     def export_table(self, path=None):

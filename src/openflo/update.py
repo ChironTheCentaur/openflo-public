@@ -316,10 +316,11 @@ INSTALLER_ADVICE = (
     "place and keeps your settings. Close OpenFlo first.")
 
 
-def update_command(kind=None, repo=PUBLIC_REPO):
+def update_command(kind=None, repo=PUBLIC_REPO, ref=None):
     """The argv to upgrade OpenFlo for the given install ``kind`` (auto-detected
     when None): ``git pull`` for a checkout, ``pip install -U git+…`` for a pip
-    install."""
+    install. When ``ref`` (a release tag such as ``'v2.8.0'``) is supplied for
+    a pip install, pins the URL to ``@<ref>`` instead of mutable HEAD."""
     kind = kind or detect_install_kind()
     if kind == "installer":
         raise ValueError("an installer install updates with the next "
@@ -327,8 +328,9 @@ def update_command(kind=None, repo=PUBLIC_REPO):
     if kind == "git":
         root = _package_git_root() or "."
         return ["git", "-C", root, "pull", "--ff-only"]
+    suffix = f"@{ref}" if ref else ""
     return [sys.executable, "-m", "pip", "install", "--upgrade",
-            f"git+https://github.com/{repo}.git"]
+            f"git+https://github.com/{repo}.git{suffix}"]
 
 
 def _git_current_branch(root):
@@ -420,21 +422,29 @@ def _git_operation_in_progress(root):
     for name, what in (("rebase-merge", "rebase"), ("rebase-apply", "rebase"),
                        ("MERGE_HEAD", "merge"),
                        ("CHERRY_PICK_HEAD", "cherry-pick"),
-                       ("REVERT_HEAD", "revert")):
+                       ("REVERT_HEAD", "revert"),
+                       ("BISECT_LOG", "bisect")):
         if os.path.exists(os.path.join(git_dir, name)):
             return what
     return ""
 
 
-def _git_branch_in_other_worktree(root, branch):
-    """True when `branch` is checked out in a worktree of this repository.
-    Only asked about a branch this checkout is not on, so a hit is another
-    worktree. Moving the branch there (``checkout -B``, which git 2.43
-    allows) would leave that worktree's files behind its branch."""
+def _git_worktree_holding(root, branch):
+    """How `branch` is checked out in a worktree of this repository: 'open',
+    'prunable' (its folder no longer exists) or '' (nowhere). Only asked
+    about a branch this checkout is not on, so a hit is another worktree.
+    Moving the branch there (``checkout -B``, which git 2.43 allows) would
+    leave that worktree's files behind its branch."""
     out = _git(root, "worktree", "list", "--porcelain", timeout=10)
     if out is None or out.returncode != 0:
-        return False
-    return f"branch refs/heads/{branch}" in out.stdout.splitlines()
+        return ""
+    # One block per worktree, separated by a blank line.
+    for block in out.stdout.split("\n\n"):
+        lines = block.splitlines()
+        if f"branch refs/heads/{branch}" in lines:
+            return ("prunable" if any(ln.startswith("prunable")
+                                      for ln in lines) else "open")
+    return ""
 
 
 def _run_git_update(root, repo=PUBLIC_REPO, remote="origin"):
@@ -536,7 +546,16 @@ def _switch_to_main(root, main, target, where):
             f"This OpenFlo folder is on {where}, and its {main} has "
             "commits that are not on GitHub, so Update did not switch.\n\n"
             f"Switch by hand with:\n    git checkout {main}")
-    if _git_branch_in_other_worktree(root, main):
+    holder = _git_worktree_holding(root, main)
+    if holder == "prunable":
+        return False, (
+            f"This OpenFlo folder is on {where} (its work is already in "
+            f"{main}), but git still lists {main} as open in a worktree "
+            "folder that no longer exists, so Update did not switch.\n\n"
+            "Clear that stale entry with:\n"
+            "    git worktree prune\n"
+            "then press Update again.")
+    if holder:
         return False, (
             f"This OpenFlo folder is on {where} (its work is already in "
             f"{main}), but {main} is open in another folder (a git "
@@ -554,11 +573,38 @@ def _switch_to_main(root, main, target, where):
                   f"{main}) to {main}, now up to date.")
 
 
+def _is_orphan_snapshot(root, rev):
+    """True when `rev` is a single root commit (no parents), as every
+    orphan public-mirror snapshot pushed by publish_public.py is."""
+    out = _git(root, "rev-list", "--count", rev, timeout=15)
+    return out is not None and out.returncode == 0 and out.stdout.strip() == "1"
+
+
 def _fast_forward_main(root, main, target):
-    """Fast-forward the checked-out `main` to `target`."""
+    """Fast-forward the checked-out `main` to `target` (or reset cleanly when
+    a clean public-mirror checkout receives a new orphan release snapshot)."""
     out = _git(root, "merge", "--ff-only", target, timeout=300)
     if out is not None and out.returncode == 0:
         return True, _git_log(out, 10) or "Up to date."
+    # Public mirror snapshots are single orphan commits (force-pushed with no
+    # common ancestor). A clean checkout sitting on an older single-commit
+    # snapshot has no local commits of its own and should follow the new
+    # snapshot instead of claiming local commits exist.
+    # Two single root commits share an ancestor only when they are the same
+    # commit, which the fast-forward above already took; so this check is
+    # implied by the two below and kept only to say what the reset is for.
+    has_common = _git_ok(root, "merge-base", "HEAD", target, timeout=15)
+    if (not has_common and _is_orphan_snapshot(root, "HEAD")
+            and _is_orphan_snapshot(root, target)
+            and not _git_tracked_changes(root)):
+        # Single checkout -B refuses before touching worktree or refs if an
+        # untracked file collides with a file added in the new snapshot.
+        mv = _git(root, "checkout", "-B", main, "--track", target,
+                  timeout=120)
+        if mv is not None and mv.returncode == 0:
+            return True, f"Updated {main} to the latest public snapshot."
+        return False, (f"Could not bring {main} up to date. Nothing was "
+                       "changed.\n\n" + _git_log(mv))
     if not _git_ok(root, "merge-base", "--is-ancestor", "HEAD", target,
                    timeout=30):
         return False, (f"Could not bring {main} up to date: it has commits "
@@ -567,11 +613,12 @@ def _fast_forward_main(root, main, target):
                    "changed.\n\n" + _git_log(out))
 
 
-def run_update(kind=None, repo=PUBLIC_REPO, timeout=600):
+def run_update(kind=None, repo=PUBLIC_REPO, timeout=600, ref=None):
     """Run the upgrade, returning ``(ok: bool, output: str)``. The
     caller should prompt the user to restart OpenFlo afterwards — a running
     process keeps the old code loaded. A source checkout updates through
-    :func:`_run_git_update`."""
+    :func:`_run_git_update`; when ``ref`` is given for a ``pip`` install
+    (e.g. ``'v3.2.0'``), pip pins the install to that git tag/ref."""
     kind = kind or detect_install_kind()
     if kind == "installer":
         # The installer's Python is upgraded by the next installer, never by
@@ -580,7 +627,8 @@ def run_update(kind=None, repo=PUBLIC_REPO, timeout=600):
         return False, INSTALLER_ADVICE
     if kind == "git":
         return _run_git_update(_package_git_root() or ".", repo=repo)
-    cmd = update_command(kind=kind, repo=repo)
+    cmd = (update_command(kind=kind, repo=repo, ref=ref)
+           if ref else update_command(kind=kind, repo=repo))
     try:
         out = subprocess.run(cmd, capture_output=True, text=True,
                              timeout=timeout)

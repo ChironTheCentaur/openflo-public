@@ -597,6 +597,7 @@ def _unusable_operands_warning(operands: Sequence[str],
 
 def _boolean_mask(gate: Mapping[str, Any], df: pd.DataFrame, n: int,
                   gates_by_id: Mapping[str, Mapping] | None, _depth: int,
+                  channel_labels: Mapping[str, str] | None = None,
                   ) -> np.ndarray:
     # Combine OTHER gates' cumulative masks. op ∈ {and, or, not}; 'not'
     # negates the OR of its operands (so a single operand → plain NOT).
@@ -628,7 +629,8 @@ def _boolean_mask(gate: Mapping[str, Any], df: pd.DataFrame, n: int,
     if warning:
         log.warning(warning)
         return np.zeros(n, dtype=bool)
-    masks = [cumulative_gate_mask(gates_by_id, gid, df, _depth + 1)
+    masks = [cumulative_gate_mask(gates_by_id, gid, df, _depth + 1,
+                                  channel_labels=channel_labels)
              for gid in operands]
     out = masks[0].copy()
     if op not in ('or', 'not'):    # default: and
@@ -651,10 +653,11 @@ def _boolean_mask(gate: Mapping[str, Any], df: pd.DataFrame, n: int,
 
 def _autoclean_mask(gate: Mapping[str, Any], df: pd.DataFrame, n: int,
                     gates_by_id: Mapping[str, Mapping] | None, _depth: int,
+                    channel_labels: Mapping[str, str] | None = None,
                     ) -> np.ndarray:
     # Recipe gate (no coordinates): the AND of every enabled cleaning
     # method, recomputed from THIS df. See autoclean_keep_mask.
-    return autoclean_keep_mask(gate, df)
+    return autoclean_keep_mask(gate, df, channel_labels=channel_labels)
 
 
 def _group_mask(gate: Mapping[str, Any], df: pd.DataFrame, n: int,
@@ -684,7 +687,9 @@ _MASK_BY_KIND = {
 
 def gate_to_mask(gate: Mapping[str, Any], df: pd.DataFrame,
                  gates_by_id: Mapping[str, Mapping] | None = None,
-                 _depth: int = 0) -> np.ndarray:
+                 _depth: int = 0,
+                 channel_labels: Mapping[str, str] | None = None,
+                 ) -> np.ndarray:
     """Evaluate one gate dict against a DataFrame. Returns a 1-D bool ndarray
     aligned to df. A gate whose channel the data lacks selects nothing
     (fail-closed) and its population is unknown (unknown_population_reason
@@ -694,7 +699,9 @@ def gate_to_mask(gate: Mapping[str, Any], df: pd.DataFrame,
 
     `gates_by_id` is only needed for 'boolean' gates, whose operands are
     OTHER gates in the same sample (resolved via their cumulative masks);
-    `_depth` guards against operand cycles."""
+    `_depth` guards against operand cycles. `channel_labels` (optional) maps
+    detector names to `$PnS` marker labels so auto-clean viability detection
+    recognizes marker-named viability dyes."""
     kind = gate.get('kind')
     n    = len(df)
     if gate.get('scale_unknown'):
@@ -717,6 +724,12 @@ def gate_to_mask(gate: Mapping[str, Any], df: pd.DataFrame,
                     gate.get('name') or kind, problem)
         return np.zeros(n, dtype=bool)
     # gate_record_problem has checked the kind is one of _MASK_BY_KIND's.
+    if kind == 'autoclean':
+        return _autoclean_mask(gate, df, n, gates_by_id, _depth,
+                               channel_labels=channel_labels)
+    if kind == 'boolean':
+        return _boolean_mask(gate, df, n, gates_by_id, _depth,
+                             channel_labels=channel_labels)
     return _MASK_BY_KIND[str(kind)](gate, df, n, gates_by_id, _depth)
 
 
@@ -724,6 +737,7 @@ def cumulative_gate_mask(gates_by_id: Mapping[str, Mapping], gid: str,
                          df: pd.DataFrame, _depth: int = 0,
                          overrides: Mapping[str, np.ndarray] | None = None,
                          cache: MutableMapping[str, np.ndarray] | None = None,
+                         channel_labels: Mapping[str, str] | None = None,
                          ) -> np.ndarray:
     """AND every gate's mask from `gid` up the parent chain to the root.
     Cycle-safe.
@@ -756,6 +770,9 @@ def cumulative_gate_mask(gates_by_id: Mapping[str, Mapping], gid: str,
     or `overrides` change — nothing here can detect that. Masks returned from
     a cache are SHARED; treat them as read-only. Omit `cache` (the default) and
     every call computes a freshly allocated mask.
+
+    `channel_labels` (optional) is forwarded to :func:`gate_to_mask` for
+    auto-clean viability detection.
     """
     if cache is not None:
         hit = cache.get(gid)
@@ -780,7 +797,8 @@ def cumulative_gate_mask(gates_by_id: Mapping[str, Mapping], gid: str,
         if overrides is not None and cur_id in overrides:
             mask = mask & overrides[cur_id]
         else:
-            mask = mask & gate_to_mask(g, df, gates_by_id, _depth)
+            mask = mask & gate_to_mask(
+                g, df, gates_by_id, _depth, channel_labels=channel_labels)
         if cache is not None:
             cache[cur_id] = mask
     return mask

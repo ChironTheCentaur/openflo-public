@@ -1,9 +1,8 @@
 blank_issues_enabled: false
 contact_links:
   - name: Question / discussion
-    url: https://github.com/ChironTheCentaur/openflo/discussions
+    url: https://github.com/ChironTheCentaur/openflo-public/issues
     about: |
       For usage questions, scientific-correctness discussion, or
-      "is this the right tool for X" — please use Discussions. We'd
-      rather keep the issue tracker focused on bugs + concrete
-      feature requests.
+      "is this the right tool for X" — please search or open an issue on
+      the public repository tracker.

@@ -1553,8 +1553,10 @@ class ViewGateEditorWindow(tk.Toplevel, AnalysisMixin, AuditMixin,
         # The `command=` callbacks fire continuously while dragging and skip
         # the gate-tree rebuild (O(all tree rows) — see _commit_slider_to_gate).
         # Refresh it once when the drag ends.
-        self.slider_lo.bind('<ButtonRelease-1>', self._on_slider_release)
-        self.slider_hi.bind('<ButtonRelease-1>', self._on_slider_release)
+        for _sl in (self.slider_lo, self.slider_hi):
+            _sl.bind('<ButtonRelease-1>', self._on_slider_release)
+            _sl.bind('<KeyRelease>', self._on_slider_release)
+            _sl.bind('<FocusOut>', self._on_slider_release)
         # (slider_hi widgets are grid()/grid_remove()'d by _rebuild_slider_gate)
 
         # Track the gate-id currently being driven by the sliders, so the

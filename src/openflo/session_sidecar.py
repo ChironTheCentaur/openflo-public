@@ -63,6 +63,39 @@ def frame_arrays(df) -> list | None:
     return out
 
 
+def write_frame_to(df, fh) -> bool:
+    """Write `df` into an open binary file object `fh` as an uncompressed
+    ``.npz`` sidecar. Returns False, writing nothing, when the frame holds a
+    column the format can't carry without pickle."""
+    arrays = frame_arrays(df)
+    if arrays is None:
+        return False
+    _write_arrays_to(df, arrays, fh)
+    return True
+
+
+def _write_arrays_to(df, arrays, fh) -> None:
+    import numpy as np
+    payload = {f'c{i}': a for i, a in enumerate(arrays)}
+    payload[_COLUMNS] = np.asarray([str(c) for c in df.columns], dtype=str)
+    payload[_TEXT] = np.asarray([_text_kind(df.iloc[:, i].dtype)
+                                 if a.dtype.kind == 'U' else ''
+                                 for i, a in enumerate(arrays)], dtype=str)
+    np.savez(fh, allow_pickle=False, **payload)
+
+
+def write_sidecar_csv_to(df, fh) -> None:
+    """Write `df` to binary stream `fh` as raw UTF-8 CSV (matching
+    `editor_session`'s legacy sidecar writer without spreadsheet formula
+    neutralization, so column names and categorical values round-trip)."""
+    import io
+
+    from .table_export import frame_to_csv
+    buf = io.StringIO()
+    frame_to_csv(df, buf, style='standard', sanitize=False, index=False)
+    fh.write(buf.getvalue().encode('utf-8'))
+
+
 def write_frame(df, path) -> bool:
     """Write `df` to `path` as a binary sidecar. Returns False, writing
     nothing, when the frame holds a column the format can't carry.
@@ -70,19 +103,13 @@ def write_frame(df, path) -> bool:
     Atomic: written to a temporary file, then moved over `path`, so a
     failed or interrupted save leaves the previous sidecar intact. That also
     makes every write a new file, never a change to the old one in place."""
-    import numpy as np
     arrays = frame_arrays(df)
     if arrays is None:
         return False
-    payload = {f'c{i}': a for i, a in enumerate(arrays)}
-    payload[_COLUMNS] = np.asarray([str(c) for c in df.columns], dtype=str)
-    payload[_TEXT] = np.asarray([_text_kind(df.iloc[:, i].dtype)
-                                 if a.dtype.kind == 'U' else ''
-                                 for i, a in enumerate(arrays)], dtype=str)
     tmp = path + '.tmp'
     try:
         with open(tmp, 'wb') as fh:
-            np.savez(fh, allow_pickle=False, **payload)
+            _write_arrays_to(df, arrays, fh)
         os.replace(tmp, path)
     except BaseException:
         with contextlib.suppress(OSError):

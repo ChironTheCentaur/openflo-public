@@ -35,7 +35,7 @@ from .gate_text import WSP_BOOLEAN_OPS, describe_gate, resolve_wsp_dependent
 from .scales import OPEN
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Iterable, Mapping, Sequence
+    from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 
     import numpy.typing as npt
 
@@ -59,7 +59,7 @@ def _finite_bound(value: float | str | None, sentinel: float) -> float | None:
     if np.isnan(v):
         return None
     if np.isinf(v):
-        return float(sentinel if v < 0 else abs(sentinel))
+        return float(-abs(sentinel) if v < 0 else abs(sentinel))
     return v
 
 
@@ -776,11 +776,78 @@ def wsp_event_mismatch(expected: int | None, actual: int | None) -> str:
 _DTD_SUBSET = re.compile(rb'<!doctype[^>\[]*\[', re.IGNORECASE)
 
 
+def _scan_xml_prolog(chunks: Iterable[bytes]) -> tuple[bool, str | None]:
+    """Stream `chunks` through Expat until the root start tag or a DTD
+    internal subset / entity declaration is encountered. Returns
+    ``(declares_entities, root_local_name)``."""
+    from xml.parsers import expat
+
+    found_entity = False
+    root_tag: str | None = None
+
+    parser = expat.ParserCreate(namespace_separator='}')
+
+    def _on_doctype(_name: str, _sysid: str | None, _pubid: str | None,
+                    has_internal: int) -> None:
+        nonlocal found_entity
+        if has_internal:
+            found_entity = True
+            raise StopIteration
+
+    def _on_entity(*_args: object) -> None:
+        nonlocal found_entity
+        found_entity = True
+        raise StopIteration
+
+    def _on_start(name: str, _attrs: object) -> None:
+        nonlocal root_tag
+        root_tag = name.rsplit('}', 1)[-1]
+        raise StopIteration
+
+    parser.StartDoctypeDeclHandler = _on_doctype
+    parser.EntityDeclHandler = _on_entity
+    parser.StartElementHandler = _on_start
+    for chunk in chunks:
+        if not chunk:
+            continue
+        try:
+            parser.Parse(chunk, False)
+        except (StopIteration, expat.ExpatError):
+            return found_entity, root_tag
+    try:
+        parser.Parse(b'', True)
+    except (StopIteration, expat.ExpatError):
+        pass
+    return found_entity, root_tag
+
+
 def xml_declares_entities(head: bytes) -> bool:
-    """Whether the start of an XML file (bytes) declares a DTD internal
-    subset (``<!DOCTYPE x [ ... ]>``) or an entity, the vehicles of an
-    entity-expansion attack. A bare ``<!DOCTYPE name>`` declares neither."""
+    """Whether an XML byte snippet declares a DTD internal subset
+    (``<!DOCTYPE x [ ... ]>``) or an entity, the vehicles of an
+    entity-expansion attack. Handles UTF-8, UTF-16, UTF-32, and arbitrary
+    prologs via Expat, plus raw-fragment fallback. A bare ``<!DOCTYPE name>``
+    declares neither."""
+    found, _root = _scan_xml_prolog((head,))
+    if found:
+        return True
     return bool(_DTD_SUBSET.search(head)) or b'<!entity' in head.lower()
+
+
+def xml_file_prolog(path: str | os.PathLike[str],
+                    chunk_size: int = 65536) -> tuple[bool, str | None]:
+    """Stream the XML prolog of `path` until the root start element (or a
+    DTD internal subset / entity declaration) is seen. Returns
+    ``(declares_entities, root_local_name)`` regardless of encoding (UTF-8,
+    UTF-16, etc.) or prolog length."""
+    def _chunks() -> Iterator[bytes]:
+        with open(path, 'rb') as fh:
+            while True:
+                buf = fh.read(chunk_size)
+                if not buf:
+                    break
+                yield buf
+
+    return _scan_xml_prolog(_chunks())
 
 
 def _pre_flowjo10_version(root: ET.Element) -> str:
@@ -1336,9 +1403,8 @@ class WspReader:
             # declaration before parsing (no new dep). A bare
             # `<!DOCTYPE Workspace>`, as FlowJo 9 writes, declares nothing and
             # is let through so the version check below can name the file.
-            with open(self.path, 'rb') as _fh:
-                _head = _fh.read(1 << 20)        # DOCTYPE must be in the prolog
-            if xml_declares_entities(_head):
+            has_entities, _root = xml_file_prolog(self.path)
+            if has_entities:
                 raise WspParseError(
                     "refusing to parse a WSP with a DTD/entity declaration "
                     f"(possible entity-expansion attack): {self.path}")

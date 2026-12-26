@@ -252,12 +252,18 @@ def test_method_total_beads_and_no_unstained_keep_the_total_estimate():
     un = _noisy(rng, _af(rng, 3000, 0.3, 10))
     S_old, _ = build_reference_spectra({'F': stain}, unstained=un,
                                        method='total')
-    for beads, method in ((True, 'auto'), (['F'], 'auto'), (False, 'total')):
+    S_bead_only, _ = build_reference_spectra({'F': stain}, unstained=None,
+                                             method='total')
+    S_bead_expected = np.vstack([S_bead_only[0], S_old[1]])
+    for beads, method, expected in (
+            (True, 'auto', S_bead_expected),
+            (['F'], 'auto', S_bead_expected),
+            (False, 'total', S_old)):
         diag = []
         S, _ = build_reference_spectra({'F': stain}, unstained=un,
                                        diagnostics=diag, beads=beads,
                                        method=method)
-        np.testing.assert_array_equal(S, S_old)
+        np.testing.assert_array_equal(S, expected)
         assert diag[0]['method'] == 'total'
         assert ('bead' in diag[0]['reason']) == (beads is not False)
     # 'matched' forces the new estimate ...

@@ -27,12 +27,17 @@ log = logging.getLogger('openflo.pipeline')
 # smear distinct populations together the way a global quantile norm can.
 #
 # Two modes (same engine — only the events you fit on differ):
-#   • 'goal'     (CytoNorm 2.0, default): fit on ALL samples; goal = pooled
-#                aggregate. No dedicated control samples required.
+#   • 'goal'     (default): fit on ALL samples per batch; goal = element-wise
+#                mean of per-batch quantile vectors per metacluster (Van Gassen
+#                2020 goal='mean'). No dedicated control samples required.
 #   • 'controls' (classic CytoNorm): fit on per-batch CONTROL samples; the
 #                fitted per-batch transform is then applied to every sample in
 #                that batch. Most rigorous when you ran a shared control aliquot
 #                in each batch.
+# Note: FlowSOM clusters on the normalized channels; if every channel shifts
+# strongly together across batches, multi-metacluster SOM can separate batches
+# into distinct clusters and leave shifts uncorrected. Use fewer metaclusters
+# or stable clustering channels when all markers are strongly shifted.
 # The fitted model serializes (to_dict/from_dict) so it can be applied to new
 # samples later — which cyCombine-style methods can't do.
 
@@ -153,17 +158,14 @@ class CytoNorm:
         self._node_meta = som_metacluster(self._W, self.n_metaclusters)
         self._qs = np.linspace(0.0, 1.0, self.n_quantiles)
 
-        # Goal quantiles per (metacluster, channel) — the pooled aggregate.
-        pooled_meta = self._meta_of(pooled)
-        for m in np.unique(self._node_meta):
-            sub = pooled[pooled_meta == m]
-            for j in range(len(self.channels)):
-                col = sub[:, j][np.isfinite(sub[:, j])]
-                self._goal_q[(int(m), j)] = (
-                    np.quantile(col, self._qs)
-                    if col.size >= self.min_cell_events else None)
-
-        # Per-batch quantiles per (metacluster, channel).
+        # Per-batch quantiles per (metacluster, channel), then their element-
+        # wise mean as the shared goal (Van Gassen et al. 2020 goal='mean').
+        # Quantiles of the raw pooled mixture would average densities rather
+        # than quantile functions, inflating variance and splitting shifted
+        # unimodal populations. Note: when every channel shifts together, a
+        # multi-metacluster SOM can still place shifted batches in different
+        # metaclusters — use fewer metaclusters or stable clustering channels
+        # when all markers are strongly shifted.
         for b, X in finite.items():
             bmeta = self._meta_of(X) if len(X) else np.array([], dtype=int)
             for m in np.unique(self._node_meta):
@@ -173,6 +175,14 @@ class CytoNorm:
                     self._batch_q[(int(m), str(b), j)] = (
                         np.quantile(col, self._qs)
                         if col.size >= self.min_cell_events else None)
+
+        for m in np.unique(self._node_meta):
+            for j in range(len(self.channels)):
+                bqs = [self._batch_q[(int(m), str(b), j)]
+                       for b in finite
+                       if self._batch_q.get((int(m), str(b), j)) is not None]
+                self._goal_q[(int(m), j)] = (
+                    np.mean(bqs, axis=0) if bqs else None)
         return self
 
     def apply(self, df, batch_id):
@@ -199,9 +209,19 @@ class CytoNorm:
                 if not sel.any():
                     continue
                 xq = _strict_increasing(bq)
-                v = np.clip(vals[sel], xq[0], xq[-1])
-                nv = PchipInterpolator(xq, gq, extrapolate=False)(v)
-                vals[sel] = np.where(np.isfinite(nv), nv, vals[sel])
+                raw = vals[sel]
+                nv = PchipInterpolator(xq, gq, extrapolate=False)(
+                    np.clip(raw, xq[0], xq[-1]))
+                # Extend tails with constant boundary shift (slope 1) rather
+                # than flat-clipping, preserving monotonicity and spacing for
+                # bright target events above a control sample's maximum.
+                lo_mask = raw < xq[0]
+                hi_mask = raw > xq[-1]
+                if lo_mask.any():
+                    nv[lo_mask] = raw[lo_mask] + (gq[0] - xq[0])
+                if hi_mask.any():
+                    nv[hi_mask] = raw[hi_mask] + (gq[-1] - xq[-1])
+                vals[sel] = np.where(np.isfinite(nv), nv, raw)
             out[ch] = vals
         return out
 
@@ -224,6 +244,11 @@ class CytoNorm:
         """Per-channel mean Wasserstein distance batch→goal, before vs after.
         ``{channel: {'before': x, 'after': y}}`` — lower 'after' = better.
 
+        The reference goal per channel is the mean of the per-batch quantile
+        vectors (Wasserstein barycenter) rather than the pooled mixture, so a
+        model that distorts unimodal shifted batches into a bimodal mixture is
+        penalized instead of rewarded.
+
         A channel that could not be measured reports NaN, never 0.0. Zero is
         the BEST possible score on this scale, so a channel nobody could
         evaluate would be indistinguishable from a perfectly aligned one.
@@ -236,7 +261,8 @@ class CytoNorm:
         from scipy.stats import wasserstein_distance
         nan_result = {ch: {'before': float('nan'), 'after': float('nan')}
                       for ch in self.channels}
-        pooled = np.vstack([self._events(ev) for ev in events_by_batch.values()])
+        arrays = {b: self._events(ev) for b, ev in events_by_batch.items()}
+        pooled = np.vstack(list(arrays.values()))
         pooled = pooled[np.isfinite(pooled).all(1)]
         if pooled.size == 0:
             log.warning(
@@ -244,21 +270,27 @@ class CytoNorm:
                 "so there is no goal distribution to compare against — "
                 "reporting the batch→goal distances as undefined.")
             return nan_result
+        corrected = {
+            b: self.apply(pd.DataFrame(X, columns=pd.Index(self.channels)), b)
+            for b, X in arrays.items()}
+        qs = np.linspace(0.0, 1.0, 1001)
         res = {}
         for j, ch in enumerate(self.channels):
-            goal = pooled[:, j]
-            goal = goal[np.isfinite(goal)]
-            if goal.size == 0:
+            bqs = []
+            for X in arrays.values():
+                col = X[:, j][np.isfinite(X[:, j])]
+                if col.size:
+                    bqs.append(np.quantile(col, qs))
+            if not bqs:
                 res[ch] = dict(nan_result[ch])
                 continue
+            goal = np.mean(bqs, axis=0)
             before, after = [], []
-            for b, ev in events_by_batch.items():
-                X = self._events(ev)
+            for b, X in arrays.items():
                 col = X[:, j][np.isfinite(X[:, j])]
                 if col.size:
                     before.append(wasserstein_distance(col, goal))
-                cor = self.apply(pd.DataFrame(X, columns=pd.Index(self.channels)), b)
-                cc = cor[ch].to_numpy(dtype=float)
+                cc = corrected[b][ch].to_numpy(dtype=float)
                 cc = cc[np.isfinite(cc)]
                 if cc.size:
                     after.append(wasserstein_distance(cc, goal))

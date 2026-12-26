@@ -638,6 +638,32 @@ def _tk_really_broken():
 _TK_TRANSIENT = 'TRANSIENT: Tk came up on retry'
 
 
+def _fail_tk_skip_report(report) -> None:
+    """Convert a Tk-caused skip report (setup/call or module collection) to a
+    failure when OPENFLO_REQUIRE_GUI=1 and Tk is genuinely broken."""
+    if not report.skipped or os.environ.get('OPENFLO_REQUIRE_GUI') != '1':
+        return
+    reason = ''
+    lr = getattr(report, 'longrepr', None)
+    if isinstance(lr, tuple) and len(lr) == 3:
+        reason = str(lr[2])
+    elif lr is not None:
+        reason = str(lr)
+    if not _TK_FAILURE.search(reason) or _TK_TRANSIENT in reason:
+        return
+    if not _tk_really_broken():
+        return
+    report.outcome = 'failed'
+    report.longrepr = (
+        f"{reason}\n\n"
+        "This skip was converted to a failure: OPENFLO_REQUIRE_GUI=1 promises "
+        f"a working GUI in this environment, and {_TK_PROBES} more Tk roots "
+        "also failed, so this is not a transient xdist race.\n"
+        "Skipping here would let the GUI tests pass by not running — the "
+        "failure mode tests/conftest.py:gui_unavailable exists to prevent, "
+        "which only protected tests that remembered to call it.")
+
+
 @pytest.hookimpl(hookwrapper=True)
 def pytest_runtest_makereport(item, call):
     """Turn a Tk-caused skip into a failure when a GUI was promised.
@@ -654,39 +680,21 @@ def pytest_runtest_makereport(item, call):
     """
     outcome = yield
     report = outcome.get_result()
-
     # 'setup' matters as much as 'call': a skip raised inside a fixture
     # (which is where several of these live) reports at setup, and
     # handling only 'call' would leave exactly those bypassed.
-    if report.when not in ('setup', 'call') or not report.skipped:
+    if report.when not in ('setup', 'call'):
         return
-    if os.environ.get('OPENFLO_REQUIRE_GUI') != '1':
-        return
+    _fail_tk_skip_report(report)
 
-    # For a skip, longrepr is (path, lineno, "Skipped: <reason>").
-    reason = ''
-    lr = getattr(report, 'longrepr', None)
-    if isinstance(lr, tuple) and len(lr) == 3:
-        reason = str(lr[2])
-    elif lr is not None:
-        reason = str(lr)
-    if not _TK_FAILURE.search(reason) or _TK_TRANSIENT in reason:
-        return
 
-    # Only convert if Tk is genuinely down. Roots fail transiently when xdist
-    # workers race, and a suite that reds on a race stops being trusted.
-    if not _tk_really_broken():
-        return
-
-    report.outcome = 'failed'
-    report.longrepr = (
-        f"{reason}\n\n"
-        "This skip was converted to a failure: OPENFLO_REQUIRE_GUI=1 promises "
-        f"a working GUI in this environment, and {_TK_PROBES} more Tk roots "
-        "also failed, so this is not a transient xdist race.\n"
-        "Skipping here would let the GUI tests pass by not running — the "
-        "failure mode tests/conftest.py:gui_unavailable exists to prevent, "
-        "which only protected tests that remembered to call it.")
+@pytest.hookimpl(hookwrapper=True)
+def pytest_make_collect_report(collector):
+    """Also fail collection-time module-level Tk skips (e.g.
+    ``pytest.importorskip('tkinter')`` at module scope) under
+    ``OPENFLO_REQUIRE_GUI=1``."""
+    outcome = yield
+    _fail_tk_skip_report(outcome.get_result())
 
 
 def skip_unless_the_screen_holds(root, width, height):

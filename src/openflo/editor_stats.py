@@ -5,6 +5,7 @@ Self-contained slice of ViewGateEditorWindow (see editor_base.EditorMixin).
 from __future__ import annotations
 
 from .editor_base import EditorMixin
+from .editor_channels import sample_channel_labels
 
 
 class _StatsArgs(tuple):
@@ -108,8 +109,7 @@ class StatsMixin(EditorMixin):
             order = self._sample_gate_order.get(name, list(gates))
             channels = [c for c in getattr(s, 'fluor_channels', [])
                         if c in s.data.columns]
-            labels = dict(self._channel_labels)
-            labels.update(getattr(s, 'channel_labels', {}) or {})
+            labels = sample_channel_labels(self._channel_labels, s)
             sel = None if select is None else [g for g in select if g in gates]
             # The transform record rides along so the off-thread half computes
             # intensity statistics on linear values (see population_stats).
@@ -211,9 +211,9 @@ class StatsMixin(EditorMixin):
             self._plotcache_store().put(key, _ss.encode_rows(rows))
         return rows
 
-    def _report_heatmap_html(self):
-        """A cluster × marker median-expression heatmap for the active (or
-        first) sample carrying a label column. Returns an ``<img>`` or None."""
+    def _report_heatmap_snapshot(self):
+        """Tk-thread snapshot of inputs for ``_report_heatmap_html``: returns
+        ``(name, col, chans, df_copy, xtick_labels)`` or None when unavailable."""
         name = self._active_sample or (self._sample_order[0]
                                        if self._sample_order else None)
         s = self._samples.get(name) if name else None
@@ -227,7 +227,18 @@ class StatsMixin(EditorMixin):
                  if c in s.data.columns]
         if not chans:
             return None
-        df = s.data[s.data[col] >= 0]
+        xlabels = [self._fmt_channel(c) for c in chans]
+        return (name, col, list(chans), s.data.copy(deep=False), xlabels)
+
+    def _report_heatmap_html(self, snapshot=None):
+        """A cluster × marker median-expression heatmap for the active (or
+        first) sample carrying a label column. Returns an ``<img>`` or None."""
+        snap = (self._report_heatmap_snapshot() if snapshot is None
+                else snapshot)
+        if snap is None:
+            return None
+        name, col, chans, data, xlabels = snap
+        df = data[data[col] >= 0]
         if df.empty:
             return None
         med = df.groupby(col)[chans].median()
@@ -245,8 +256,7 @@ class StatsMixin(EditorMixin):
         sd[sd == 0] = 1.0
         im = ax.imshow((arr - mu) / sd, cmap='viridis', aspect='auto')
         ax.set_xticks(range(len(chans)))
-        ax.set_xticklabels([self._fmt_channel(c) for c in chans],
-                           rotation=90, fontsize=7)
+        ax.set_xticklabels(xlabels, rotation=90, fontsize=7)
         ax.set_yticks(range(len(med)))
         ax.set_yticklabels([str(i) for i in med.index], fontsize=7)
         ax.set_xlabel('marker'); ax.set_ylabel(col)

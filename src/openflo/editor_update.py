@@ -295,6 +295,9 @@ class UpdateMixin(EditorMixin):
             self._set_update_status(
                 "Opened the release page: run the new installer to update.")
             return
+        latest = res.get('latest') if isinstance(res, dict) else None
+        self._pending_update_ref = (
+            f"v{str(latest).lstrip('v')}" if latest else None)
         self._run_update(kind)
 
     def _run_update(self, kind):
@@ -304,8 +307,10 @@ class UpdateMixin(EditorMixin):
             self.status_var.set("Updating OpenFlo… (this may take a minute)")
         except TclError:
             pass
-
-        run_async(self, lambda: _upd.run_update(kind=kind),
+        ref = getattr(self, '_pending_update_ref', None)
+        self._pending_update_ref = None
+        kw = {'ref': ref} if (kind == 'pip' and ref) else {}
+        run_async(self, lambda: _upd.run_update(kind=kind, **kw),
                   on_done=lambda r: self._on_update_done(*r))
 
     def _on_update_done(self, ok, log):

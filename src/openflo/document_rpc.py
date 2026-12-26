@@ -134,6 +134,66 @@ def check_event_cap(path: str, max_events: int | None) -> None:
             "export a smaller subset there.")
 
 
+def sidecar_event_count(path: str, max_events: int | None = None) -> int | None:
+    """Row count of a processed-data sidecar (``.npz`` or legacy ``.csv``),
+    without loading its event arrays into memory. For a CSV, stops counting
+    once ``max_events`` is exceeded."""
+    import zipfile
+
+    ext = os.path.splitext(path)[1].lower()
+    if ext == '.npz':
+        import struct
+
+        from numpy.lib import format as npfmt
+        try:
+            with zipfile.ZipFile(path) as zf:
+                cols = [n for n in zf.namelist()
+                        if n.endswith('.npy') and not n.startswith('__')]
+                if not cols:
+                    return 0
+                with zf.open(cols[0]) as fh:
+                    ver = npfmt.read_magic(fh)
+                    if ver == (1, 0):
+                        shape, _, _ = npfmt.read_array_header_1_0(fh)
+                    elif ver in ((2, 0), (3, 0)):
+                        shape, _, _ = npfmt.read_array_header_2_0(fh)
+                    else:
+                        return None
+                    return int(shape[0]) if shape else 0
+        except (OSError, zipfile.BadZipFile, ValueError, struct.error):
+            return None
+    if ext == '.csv':
+        try:
+            count = -1                           # skip header line
+            limit = (max_events + 1) if max_events is not None else None
+            with open(path, 'rb') as fh:
+                for line in fh:
+                    if line.strip():
+                        count += 1
+                        if limit is not None and count >= limit:
+                            return count
+            return max(0, count)
+        except OSError:
+            return None
+    return None
+
+
+def check_sidecar_cap(path: str, max_events: int | None) -> None:
+    """Raise ``TooManyEvents`` when a processed-data sidecar holds more than
+    `max_events` events (None: no cap)."""
+    if max_events is None:
+        return
+    n = sidecar_event_count(path, max_events=max_events)
+    if n is None:
+        return
+    if n > max_events:
+        name = os.path.basename(path)
+        raise TooManyEvents(
+            f"{name} has more than {max_events:,} events; this device opens "
+            f"files of up to {max_events:,} events. Open it in OpenFlo on a "
+            "computer, or export a smaller subset there.")
+
+
 def encode(value: Any) -> Any:
     """`value` as plain data: numpy arrays packed (see the module
     docstring), numpy scalars as Python numbers, tuples and sets as lists,
@@ -156,18 +216,29 @@ def encode(value: Any) -> Any:
 class DocumentRpc:
     """One ``Document`` and the calls a front end makes on it.
 
-    `max_events` caps the events of a file ``open_fcs`` loads (None: no
-    cap); the remaining keyword arguments go to ``Document``."""
+    `max_events` caps the events of every sample opened by ``open_fcs``,
+    ``open_session``, or ``import_wsp`` (None: no cap); the remaining keyword
+    arguments go to ``Document``."""
 
     def __init__(self, *, max_events: int | None = None,
                  **document_options: Any) -> None:
         self.max_events = max_events
         self._options = document_options
-        self.doc = Document(**document_options)
+        self.doc = self._make_doc()
+
+    def _cap_check(self, path: str, kind: str = 'fcs') -> None:
+        if kind == 'sidecar':
+            check_sidecar_cap(path, self.max_events)
+        else:
+            check_event_cap(path, self.max_events)
+
+    def _make_doc(self) -> Document:
+        guard = None if self.max_events is None else self._cap_check
+        return Document(event_cap_check=guard, **self._options)
 
     def reset(self) -> None:
         """Drop every sample: a new, empty Document."""
-        self.doc = Document(**self._options)
+        self.doc = self._make_doc()
 
     def call(self, method: str, args: Mapping[str, Any] | None = None) -> Any:
         """Carry out `method` with keyword `args`; the encoded answer."""

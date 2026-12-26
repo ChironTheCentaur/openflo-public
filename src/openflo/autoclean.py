@@ -379,19 +379,19 @@ def _debris_fsc_cut(finite):
     return _debris_fsc_valley(finite)[0]
 
 
-def _autoclean_viability_mask(df, params):
+def _autoclean_viability_mask(df, params, channel_labels=None):
     """Keep LIVE cells — drop the high-signal dead population on a viability
     dye. The detector is ``params['channel']`` when set (and present), else
-    auto-detected by dye-name tokens among the columns. A manual
-    ``max_signal`` ceiling is used verbatim; otherwise the live/dead split is
-    the density valley, applied only when a dead mode sits ABOVE the median
-    (so an all-live, unimodal sample is never bisected). No-op when no
-    viability channel is found or there's too little data."""
+    auto-detected by dye-name tokens among the columns (and `channel_labels`
+    when provided). A manual ``max_signal`` ceiling is used verbatim; otherwise
+    the live/dead split is the density valley, applied only when a dead mode
+    sits ABOVE the median (so an all-live, unimodal sample is never bisected).
+    No-op when no viability channel is found or there's too little data."""
     n = len(df)
     params = params or {}
     ch = params.get('channel')
     if not ch or ch not in df.columns:
-        ch = find_viability_channel(list(df.columns))   # labels unavailable here
+        ch = find_viability_channel(list(df.columns), channel_labels)
     if not ch or ch not in df.columns:
         return np.ones(n, dtype=bool)
     vals   = np.asarray(df[ch].values, dtype=float)
@@ -546,13 +546,13 @@ def autoclean_debris_freeze(df, params):
     return out
 
 
-def autoclean_viability_threshold(df, params):
+def autoclean_viability_threshold(df, params, channel_labels=None):
     """The scalar dye-signal ceiling the viability method resolves to (events
     above it are dead), or None when it wouldn't cut. For freezing on copy."""
     params = params or {}
     ch = params.get('channel')
     if not ch or ch not in df.columns:
-        ch = find_viability_channel(list(df.columns))
+        ch = find_viability_channel(list(df.columns), channel_labels)
     if not ch or ch not in df.columns:
         return None
     manual = params.get('max_signal')
@@ -591,7 +591,7 @@ def freeze_autoclean_gate(gate, df, channel_labels=None):
                 list(df.columns), channel_labels)
             if ch:
                 mp['channel'] = ch
-            thr = autoclean_viability_threshold(df, mp)
+            thr = autoclean_viability_threshold(df, mp, channel_labels)
             if thr is not None:
                 mp['max_signal'] = float(thr)
     return g
@@ -697,10 +697,12 @@ def autoclean_method_diagnostic(key, df, params, channel_labels=None):
     return diagnose(df, params, channel_labels) if diagnose else None
 
 
-def autoclean_keep_mask(gate, df):
+def autoclean_keep_mask(gate, df, channel_labels=None):
     """Boolean keep-mask for an 'autoclean' gate: the AND of every ENABLED
-    method's per-sample keep-mask, recomputed from ``df``. A group with no
-    enabled methods (or an empty df) is a no-op (all-True)."""
+    method's per-sample keep-mask, recomputed from ``df``. ``channel_labels``
+    (optional ``{column: marker_label}``) lets viability detection match
+    ``$PnS`` marker labels when no explicit channel is configured. A group
+    with no enabled methods (or an empty df) is a no-op (all-True)."""
     n    = len(df)
     keep = np.ones(n, dtype=bool)
     if n == 0:
@@ -737,7 +739,8 @@ def autoclean_keep_mask(gate, df):
         debris_keep = _autoclean_debris_mask(df, _p('debris'))
         keep &= debris_keep
     if 'viability' in want:
-        keep &= _autoclean_viability_mask(df, _p('viability'))
+        keep &= _autoclean_viability_mask(df, _p('viability'),
+                                          channel_labels=channel_labels)
     if 'doublets' in want:
         # Standard gating order removes debris first, so the singlet-ratio median
         # is centred on cell-sized events, not debris — pass the debris keep-mask

@@ -118,21 +118,12 @@ class ModeMixin(EditorMixin):
                    and (key is None or quad_set_key(g) == tuple(key))]
         if not members:
             return
+        from .gate_coords import set_quadrant_origin
         cur_x = float(members[0].get('quad_origin_x', 0.0))
         cur_y = float(members[0].get('quad_origin_y', 0.0))
         nx = cur_x if new_x is None else float(new_x)
         ny = cur_y if new_y is None else float(new_y)
-        for g in members:
-            label = g.get('label', '') or ''
-            # Map quadrant label → which (x, y) corner of the rect is the
-            # SHARED origin (the others stay put as the outer extents).
-            if   'Q++' in label: g['x0'], g['y0'] = nx, ny
-            elif 'Q+-' in label: g['x0'], g['y1'] = nx, ny
-            elif 'Q-+' in label: g['x1'], g['y0'] = nx, ny
-            elif 'Q--' in label: g['x1'], g['y1'] = nx, ny
-            else: continue
-            g['quad_origin_x'] = nx
-            g['quad_origin_y'] = ny
+        set_quadrant_origin(self._gates, qs_id, nx, ny, key=key)
 
     def _on_mode_changed(self):
         """Switching plot mode rebuilds the canvas and toggles the

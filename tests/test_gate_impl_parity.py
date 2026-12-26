@@ -83,6 +83,7 @@ def _both(gate, df):
     a = np.asarray(gate_to_mask(gate, df), dtype=bool)
     sample = FlowSample.__new__(FlowSample)
     sample.data = df
+    sample.channel_labels = {}   # FlowSample.__init__ always sets it
     b = np.asarray(
         sample._evaluate_gate_on(gate, np.arange(len(df)), {'g': gate}),
         dtype=bool)

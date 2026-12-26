@@ -45,7 +45,8 @@ WORKDIR /app
 # perturb the kNN; only the leidenalg version mattered.)
 RUN pip install --upgrade-strategy only-if-needed \
         FlowIO FlowUtils openpyxl PhenoGraph umap-learn igraph leidenalg==0.11.0 \
-        matplotlib seaborn psutil tqdm tkinterdnd2 pytest pytest-xdist
+        matplotlib seaborn psutil tqdm tkinterdnd2 cryptography zeroconf ifaddr \
+        pytest pytest-xdist
 COPY . .
 RUN pip install -e . --no-deps
 

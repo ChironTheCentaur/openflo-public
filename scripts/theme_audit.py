@@ -188,19 +188,72 @@ def build_editor(mode='midnight'):
     return root, ed, gui
 
 
+def _check_interactive_states(root, style, offenders):
+    """Verify ttk hover/pressed/disabled states don't flash near-white in dark
+    themes (clam's default Toolbutton/TMenubutton active background is
+    #eeebe7)."""
+    checks = (
+        ('TButton', ('active',), ('pressed',), ('disabled',)),
+        ('Toolbutton', ('active',), ('pressed',), ('disabled',)),
+        ('TMenubutton', ('active',), ('pressed',), ('disabled',)),
+        ('TCombobox', ('active',), ('pressed',), ('disabled',)),
+        ('TSpinbox', ('active',), ('pressed',), ('disabled',)),
+    )
+    for st, *states in checks:
+        for state in states:
+            bg = style.lookup(st, 'background', state)
+            lum = _lum(root, bg)
+            if lum is not None and lum >= WHITE_LUM:
+                offenders.append((f'{st}:{state[0]}', 'TtkState',
+                                  str(bg), round(lum, 3)))
+
+
 def audit_offenders(mode='midnight'):
     """Build the editor under `mode` and return the list of near-white surfaces
     (path, class, colour, luminance). Empty list == clean."""
     from tkinter import ttk
+
+    from openflo.ui_logic import plot_is_dark
     root, ed, _gui = build_editor(mode)
     try:
         style = ttk.Style(root)
         offenders, seen = [], set()
         _walk(root, style, offenders, seen)
         _check_combobox_popdowns(root, style, offenders)
-        _check_figures([ed], offenders)
+        _check_interactive_states(root, style, offenders)
+        if plot_is_dark(mode):
+            _check_figures([ed], offenders)
         # The root is permanently withdrawn (the editor Toplevel is the UI), so
         # its own default bg is never visible — don't flag it.
+        return [o for o in offenders if o[1] != 'Tk']
+    finally:
+        try:
+            root.destroy()
+        except Exception:  # noqa: BLE001 - teardown; the root may already be gone
+            pass
+
+
+def audit_live_switch(from_mode='light', to_mode='midnight'):
+    """Build the editor in `from_mode`, instantiate combobox popdowns, switch
+    live to `to_mode`, and return any near-white surfaces left behind."""
+    from tkinter import ttk
+
+    from openflo.ui_logic import plot_is_dark
+    root, ed, _gui = build_editor(from_mode)
+    try:
+        # Force combobox popdowns to exist under `from_mode` before switching.
+        _check_combobox_popdowns(root, ttk.Style(root), [])
+        ed._theme_var.set(to_mode)
+        ed._set_theme()
+        root.update()
+        root.update_idletasks()
+        style = ttk.Style(root)
+        offenders, seen = [], set()
+        _walk(root, style, offenders, seen)
+        _check_combobox_popdowns(root, style, offenders)
+        _check_interactive_states(root, style, offenders)
+        if plot_is_dark(to_mode):
+            _check_figures([ed], offenders)
         return [o for o in offenders if o[1] != 'Tk']
     finally:
         try:

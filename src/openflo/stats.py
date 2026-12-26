@@ -167,16 +167,18 @@ def _rm_anova(mat: np.ndarray) -> tuple[float, float, int, int]:
     matrix: ``(F, p, df_group, df_error)``."""
     from scipy.stats import f as f_dist
     k, n = mat.shape
-    grand = mat.mean()
-    ss_group = n * np.sum((mat.mean(axis=1) - grand) ** 2)
-    ss_subj = k * np.sum((mat.mean(axis=0) - grand) ** 2)
-    ss_total = np.sum((mat - grand) ** 2)
-    ss_err = ss_total - ss_group - ss_subj
     df_g, df_e = k - 1, (k - 1) * (n - 1)
     if df_e <= 0:
         return float('nan'), float('nan'), df_g, df_e
-    if ss_err <= 0:
-        return ((float('inf'), 0.0, df_g, df_e) if ss_group > 0
+    # Center each subject first so large shared baselines cancel before
+    # squaring, and compute ss_err directly as a sum of squares (>= 0).
+    d = mat - mat.mean(axis=0, keepdims=True)
+    gmean = d.mean(axis=1, keepdims=True)
+    ss_group = float(n * np.sum(gmean ** 2))
+    ss_err = float(np.sum((d - gmean) ** 2))
+    tol = 1e-24 * float(np.sum(mat ** 2))
+    if ss_err <= tol:
+        return ((float('inf'), 0.0, df_g, df_e) if ss_group > tol
                 else (float('nan'), 1.0, df_g, df_e))
     F = (ss_group / df_g) / (ss_err / df_e)
     return float(F), float(f_dist.sf(F, df_g, df_e)), df_g, df_e

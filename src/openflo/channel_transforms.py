@@ -136,10 +136,10 @@ def transform_values(values, method='logicle', t=LOGICLE_T,
     raise ValueError(f"Unknown transform method '{method}'.")
 
 
-def inverse_transform_values(values, method='logicle',
-                             t=LOGICLE_T, m=LOGICLE_M,
-                             w=LOGICLE_W, a=LOGICLE_A,
-                             cofactor=ASINH_DEFAULT_COFACTOR):
+def inverse_transform_values(values, method: str = 'logicle',
+                             t: float = LOGICLE_T, m: float = LOGICLE_M,
+                             w: float = LOGICLE_W, a: float = LOGICLE_A,
+                             cofactor: float = ASINH_DEFAULT_COFACTOR):
     """Invert `transform_values` — map a transformed channel back to its
     (compensated) linear scale. Used to re-transform a channel from one
     method to another without re-running compensation. 'log' is not

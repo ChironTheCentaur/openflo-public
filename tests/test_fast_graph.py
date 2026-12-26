@@ -119,3 +119,44 @@ def test_fast_graph_is_still_reproducible(data):
         return s.data['leiden'].to_numpy()
 
     assert np.array_equal(labels(), labels())
+
+
+def test_pruned_graph_matches_reference_jaccard_weights_without_dense_product(data):
+    """Pruned SNN graph computes exact Jaccard weights over 1-hop kNN pairs
+    without allocating the unpruned two-hop ``a @ a.T`` product."""
+    import tracemalloc
+
+    from sklearn.neighbors import kneighbors_graph
+
+    X, _ = data
+    a = kneighbors_graph(X, K, mode='connectivity', include_self=True)
+    ref_inter = (a @ a.T).multiply((a + a.T) > 0).tocoo()
+    deg = np.asarray(a.sum(axis=1)).ravel()
+    keep = ref_inter.row < ref_inter.col
+    ii = ref_inter.row[keep]
+    jj = ref_inter.col[keep]
+    sh = ref_inter.data[keep]
+    w = sh / np.maximum(deg[ii] + deg[jj] - sh, 1e-9)
+    good = w > 0
+    expected = dict(zip(
+        zip(ii[good].tolist(), jj[good].tolist(), strict=True),
+        w[good].tolist(),
+        strict=True,
+    ))
+
+    tracemalloc.start()
+    try:
+        pruned = snn_jaccard_graph(X, K, prune=True)
+        _, peak_pruned = tracemalloc.get_traced_memory()
+        tracemalloc.reset_peak()
+        snn_jaccard_graph(X, K, prune=False)
+        _, peak_dense = tracemalloc.get_traced_memory()
+    finally:
+        tracemalloc.stop()
+
+    got = {
+        (min(u, v), max(u, v)): wt
+        for (u, v), wt in zip(pruned.get_edgelist(), pruned.es['weight'], strict=True)
+    }
+    assert got == expected
+    assert peak_pruned * 2 < peak_dense

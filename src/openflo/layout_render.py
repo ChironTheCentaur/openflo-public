@@ -272,9 +272,12 @@ def _view(ed, item):
             ed._channel_range[ch] = (float(lim[0]), float(lim[1]))
         elif item.get('_fit'):
             ed._channel_range.pop(ch, None)
+    keep_prev = getattr(ed, '_panel_keep_gate_look', False)
+    ed._panel_keep_gate_look = True
     try:
         yield
     finally:
+        ed._panel_keep_gate_look = keep_prev
         for ch, scale, rng in reversed(saved):
             for store, val in ((ed._channel_scale, scale),
                                (ed._channel_range, rng)):

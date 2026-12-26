@@ -120,7 +120,7 @@ def fcs_timestep(path, pairs=None, set_number=None):
     if ts:
         return ts
     b, e = _clock_seconds(kw.get('$BTIM')), _clock_seconds(kw.get('$ETIM'))
-    if b is None or e is None:
+    if b is None or e is None or e == b:
         return None
     span = e - b if e > b else e - b + 86400.0     # acquisition over midnight
     try:

@@ -447,3 +447,87 @@ def test_origin_head_names_the_main_branch(tmp_path):
 
     assert ok, msg
     assert branch(hub.co) == 'main' and head(hub.co) == tip
+
+
+def _merged_branch(hub, name):
+    hub.push_branch(name, 'feature')
+    hub.checkout_branch(name)
+    hub.merge_and_delete(name)
+
+
+@pytest.mark.parametrize('marker, what', [
+    ('rebase-apply', 'rebase'), ('CHERRY_PICK_HEAD', 'cherry-pick'),
+    ('REVERT_HEAD', 'revert'), ('BISECT_LOG', 'bisect')])
+def test_each_unfinished_operation_is_left_alone(hub, marker, what):
+    _merged_branch(hub, 'pr-17')
+    git_dir = hub.co / '.git'
+    target = git_dir / marker
+    if marker == 'rebase-apply':
+        target.mkdir()
+    else:
+        target.write_text(head(hub.co) + '\n', encoding='utf-8')
+
+    ok, msg = update._run_git_update(str(hub.co))
+
+    assert not ok
+    assert msg.startswith(f'A git {what} is not finished')
+    assert branch(hub.co) == 'pr-17'
+
+
+def test_real_bisect_on_a_merged_branch_is_left_alone(hub):
+    _merged_branch(hub, 'pr-18')
+    git(hub.co, 'bisect', 'start')
+
+    ok, msg = update._run_git_update(str(hub.co))
+
+    assert not ok and msg.startswith('A git bisect is not finished')
+    assert branch(hub.co) == 'pr-18'
+
+
+def test_a_worktree_on_a_similar_branch_name_does_not_block(hub, tmp_path):
+    hub.push_branch('pr-19', 'feature')
+    hub.checkout_branch('pr-19')
+    git(hub.co, 'branch', 'master-old', 'master')
+    git(hub.co, 'worktree', 'add', '-q', str(tmp_path / 'old'), 'master-old')
+    tip = hub.merge_and_delete('pr-19')
+
+    ok, msg = update._run_git_update(str(hub.co))
+
+    assert ok, msg
+    assert branch(hub.co) == 'master' and head(hub.co) == tip
+
+
+def test_a_worktree_whose_folder_is_gone_gets_the_prune_hint(hub, tmp_path):
+    import shutil
+    hub.push_branch('pr-20', 'feature')
+    hub.checkout_branch('pr-20')
+    wt = tmp_path / 'gone'
+    git(hub.co, 'worktree', 'add', '-q', str(wt), 'master')
+    shutil.rmtree(wt)
+    hub.merge_and_delete('pr-20')
+
+    ok, msg = update._run_git_update(str(hub.co))
+
+    assert not ok
+    assert 'git worktree prune' in msg
+    assert branch(hub.co) == 'pr-20'
+    git(hub.co, 'worktree', 'prune')
+    ok, msg = update._run_git_update(str(hub.co))
+    assert ok, msg
+    assert branch(hub.co) == 'master'
+
+
+def test_master_is_preferred_when_origin_head_is_unset_and_both_exist(
+        tmp_path):
+    # An old fork with both: without origin/HEAD, master is the guess.
+    hub = Hub(tmp_path)
+    git(hub.dev, 'push', '-q', 'origin', 'master:main')
+    hub.push_branch('pr-21', 'feature')
+    hub.checkout_branch('pr-21')
+    tip = hub.merge_and_delete('pr-21')
+    git(hub.co, 'remote', 'set-head', 'origin', '-d')
+
+    ok, msg = update._run_git_update(str(hub.co))
+
+    assert ok, msg
+    assert branch(hub.co) == 'master' and head(hub.co) == tip

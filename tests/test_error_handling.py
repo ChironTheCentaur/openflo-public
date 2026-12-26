@@ -16,7 +16,6 @@ src/openflo must instead
 from __future__ import annotations
 
 import ast
-import glob
 import os
 import re
 import threading
@@ -83,12 +82,20 @@ def silent_handlers(source):
     return out
 
 
+def _src_py_files():
+    """Every Python source file under ``src/openflo`` (including subpackages
+    such as ``nearby/``)."""
+    from pathlib import Path
+    return sorted(Path(SRC).rglob('*.py'))
+
+
 def test_no_catch_all_swallows_an_error_without_saying_why():
     bad = []
-    for path in sorted(glob.glob(os.path.join(SRC, '*.py'))):
+    for path in _src_py_files():
+        rel = os.path.relpath(path, SRC)
         with open(path, encoding='utf-8') as f:
             for n, line in silent_handlers(f.read()):
-                bad.append(f"{os.path.basename(path)}:{n}: {line}")
+                bad.append(f"{rel}:{n}: {line}")
     assert not bad, (
         f"{len(bad)} catch-all handlers swallow errors silently; narrow the "
         "exception, call openflo.errors.note, or give a reason with "
@@ -207,10 +214,11 @@ def silent_defaults(source):
 
 def test_no_dialog_swaps_a_mistyped_number_for_a_default():
     bad = []
-    for path in sorted(glob.glob(os.path.join(SRC, '*.py'))):
+    for path in _src_py_files():
+        rel = os.path.relpath(path, SRC)
         with open(path, encoding='utf-8') as f:
             for n, text in silent_defaults(f.read()):
-                bad.append(f"{os.path.basename(path)}:{n}: {text}")
+                bad.append(f"{rel}:{n}: {text}")
     assert not bad, ("these settings run with a value the user never chose "
                      "when the typed text is not a number; use "
                      "openflo.dialog_inputs.read_number:\n" + "\n".join(bad))

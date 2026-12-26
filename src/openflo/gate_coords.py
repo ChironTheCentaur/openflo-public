@@ -290,6 +290,37 @@ def apply(gate, typed: dict, transforms=None) -> dict:
     raise ValueError(f"a {k} gate has no typed coordinates")
 
 
+def quad_corner(gate) -> tuple[str, str] | None:
+    """``(x_key, y_key)`` — which bounds (``'x0'/'x1'``, ``'y0'/'y1'``) of
+    quadrant member `gate` meet the shared divider origin, or None.
+
+    Uses the gate's own geometry (bounds vs ``quad_origin_x/y``, or open
+    sentinels) first, so quadrants imported from Gating-ML / FACSDiva,
+    created on mobile, or renamed still move cleanly; falls back to the
+    legacy ``'Q++'/'Q+-'/'Q-+'/'Q--'`` label convention."""
+    if all(k in gate for k in ('x0', 'x1', 'y0', 'y1')):
+        x0, x1 = float(gate['x0']), float(gate['x1'])
+        y0, y1 = float(gate['y0']), float(gate['y1'])
+        x_open = (abs(x0) >= OPEN, abs(x1) >= OPEN)
+        y_open = (abs(y0) >= OPEN, abs(y1) >= OPEN)
+        if x_open[0] != x_open[1] and y_open[0] != y_open[1]:
+            return ('x1' if x_open[0] else 'x0',
+                    'y1' if y_open[0] else 'y0')
+        ox_raw = gate.get('quad_origin_x')
+        oy_raw = gate.get('quad_origin_y')
+        if ox_raw is not None and oy_raw is not None:
+            ox, oy = float(ox_raw), float(oy_raw)
+            dx0, dx1 = abs(x0 - ox), abs(x1 - ox)
+            dy0, dy1 = abs(y0 - oy), abs(y1 - oy)
+            if dx0 != dx1 and dy0 != dy1:
+                return ('x0' if dx0 < dx1 else 'x1',
+                        'y0' if dy0 < dy1 else 'y1')
+    corner = {'Q++': ('x0', 'y0'), 'Q+-': ('x0', 'y1'),
+              'Q-+': ('x1', 'y0'), 'Q--': ('x1', 'y1')}
+    label = gate.get('label', '') or gate.get('name', '') or ''
+    return next((v for k, v in corner.items() if k in label), None)
+
+
 def set_quadrant_origin(gates, quad_set, x, y, key=None) -> int:
     """Move the shared origin of quadrant set ``quad_set`` in ``gates`` (one
     sample's ``{gid: gate}``) to ``(x, y)``, stored coordinates: each
@@ -298,16 +329,13 @@ def set_quadrant_origin(gates, quad_set, x, y, key=None) -> int:
     set: one on other axes or under another parent sharing the id is not
     this one. Returns how many members moved (the editor's drag does the
     same, _update_quad_set)."""
-    corner = {'Q++': ('x0', 'y0'), 'Q+-': ('x0', 'y1'),
-              'Q-+': ('x1', 'y0'), 'Q--': ('x1', 'y1')}
     n = 0
     for g in gates.values():
         if g.get('quad_set') != quad_set:
             continue
         if key is not None and quad_set_key(g) != tuple(key):
             continue
-        label = g.get('label', '') or ''
-        hit = next((v for k, v in corner.items() if k in label), None)
+        hit = quad_corner(g)
         if hit is None:
             continue
         g[hit[0]], g[hit[1]] = float(x), float(y)

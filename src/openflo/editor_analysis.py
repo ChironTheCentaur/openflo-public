@@ -763,10 +763,13 @@ class AnalysisMixin(EditorMixin):
         # The samples the run reached, for a run that fails part way: only
         # these may have had columns written (_clustering_error).
         started: list = []
+        target_samples = [(t, self._samples[t]) for t in targets
+                          if t in self._samples]
         cancel = self._show_clustering_cancel()
 
         def work():
-            return self._clustering_work(run, targets, started, cancel)
+            return self._clustering_work(run, targets, started, cancel,
+                                         target_samples=target_samples)
 
         self.run_async(
             work,
@@ -856,7 +859,8 @@ class AnalysisMixin(EditorMixin):
         self.status_var.set("Canceling clustering: it stops after the "
                             "step now running…")
 
-    def _clustering_work(self, run, targets, started, cancel):
+    def _clustering_work(self, run, targets, started, cancel,
+                         target_samples=None):
         """The clustering run itself, off the Tk thread: ``(outcome,
         embedded, canceled)``. Cancel is checked before each sample,
         inside PhenoGraph (before its clustering and before it writes)
@@ -866,9 +870,10 @@ class AnalysisMixin(EditorMixin):
         method, emb_prefix = run['method'], run['emb_prefix']
         col = self._cluster_label_column(method)
         emb_col = f'{emb_prefix}1' if emb_prefix else None
-        outcome, embedded, n = {}, [], len(targets)
-        for i, name in enumerate(targets, 1):
-            s = self._samples.get(name)
+        pairs = (list(target_samples) if target_samples is not None
+                 else [(name, self._samples.get(name)) for name in targets])
+        outcome, embedded, n = {}, [], len(pairs)
+        for i, (name, s) in enumerate(pairs, 1):
             if s is None:
                 continue
             if cancel.is_set():

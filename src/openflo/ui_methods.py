@@ -81,7 +81,19 @@ class MethodsWindow(tk.Toplevel):
                      "the reason: "
                      + "; ".join(f"{n} ({r})" for n, r in aside) + ".")
         try:
-            manifest = json.dumps(run_manifest(samples=samples), indent=2)
+            from datetime import datetime
+            params = {
+                'channel_transforms': dict(
+                    getattr(editor, '_channel_transform', None) or {}),
+                'n_audit_entries': len(audit) if audit is not None else 0,
+            }
+            if aside:
+                params['set_aside'] = dict(aside)
+            manifest_obj = run_manifest(params=params, samples=samples)
+            manifest_obj['generated'] = datetime.now().isoformat(
+                timespec='seconds')
+            manifest_obj.pop('generated_hint', None)
+            manifest = json.dumps(manifest_obj, indent=2)
         except Exception as exc:  # noqa: BLE001 - the window shows the error in place of the manifest
             manifest = f"(manifest unavailable: {exc})"
         return para, manifest

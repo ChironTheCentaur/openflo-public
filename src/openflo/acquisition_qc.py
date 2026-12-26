@@ -70,8 +70,9 @@ class AcquisitionQC:
 
     @staticmethod
     def _mad_outliers(vals, threshold, min_scale=0.0):
-        """Boolean mask of robust (median ± threshold·MAD) outliers. The
-        flow-rate detector's test; drift has its own, :meth:`_drift_outliers`.
+        """Boolean mask of robust (median ± threshold·SD) outliers, with
+        SD = 1.4826·MAD. The flow-rate detector's test; drift has its own,
+        :meth:`_drift_outliers`.
 
         A MAD of exactly 0 is routine here: event counts tie exactly on a
         steady acquisition. (Per-bin medians of an integer channel tied too,
@@ -95,7 +96,7 @@ class AcquisitionQC:
         vals = np.asarray(vals, dtype=float)
         med   = np.median(vals)
         dev   = np.abs(vals - med)
-        scale = max(float(np.median(dev)), float(min_scale))
+        scale = max(MAD_TO_SD * float(np.median(dev)), float(min_scale))
         if not scale > 0:
             return np.zeros(vals.shape, dtype=bool)
         return dev > threshold * scale

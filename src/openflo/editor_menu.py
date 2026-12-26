@@ -18,14 +18,31 @@ class MenuMixin(EditorMixin):
     """Builds the File/Edit/View/Analyze/Tools/Help menubar and re-themes it."""
 
     def _theme_menubar(self, pal=None):
-        """Colour the tk.Menubutton menubar from the palette (tk widgets don't
-        follow ttk styles)."""
+        """Colour the tk.Menubutton menubar and its dropdown tk.Menu widgets
+        from the palette (tk widgets don't follow ttk styles)."""
         pal = pal or current_palette()
+
+        def _recolor_menu(menu):
+            try:
+                menu.configure(bg=pal['panel'], fg=pal['fg'],
+                               activebackground=pal['accent'],
+                               activeforeground=pal['accfg'],
+                               disabledforeground=pal['muted'],
+                               bd=0, relief='flat', activeborderwidth=0)
+            except tk.TclError:
+                return
+            for child in menu.winfo_children():
+                if child.winfo_class() == 'Menu':
+                    _recolor_menu(child)
+
         for btn in getattr(self, '_menubar_buttons', []):
             try:
                 btn.configure(bg=pal['bg'], fg=pal['fg'],
                               activebackground=pal['active'],
                               activeforeground=pal['fg'])
+                for child in btn.winfo_children():
+                    if child.winfo_class() == 'Menu':
+                        _recolor_menu(child)
             except tk.TclError:
                 pass
 

@@ -35,14 +35,15 @@ def test_figure_html_wraps_img():
     assert 'data:image/png;base64,' in tag
 
 
-def test_df_to_html_table_escapes_and_blanks_nan():
+def test_df_to_html_table_escapes_and_marks_nan_as_na():
     df = pd.DataFrame({'Population': ['CD901b+ <gate>'], 'Count': [1234],
                        '%Parent': [float('nan')]})
     htm = df_to_html_table(df)
     assert '<table>' in htm and '<th>Population</th>' in htm
     assert 'CD901b+ &lt;gate&gt;' in htm                # HTML-escaped
     assert '1234' in htm
-    # NaN renders as an empty cell, not 'nan'.
+    # NaN renders as 'NA', never 'nan' or a silent blank cell.
+    assert '<td>NA</td>' in htm
     assert 'nan' not in htm.lower()
 
 

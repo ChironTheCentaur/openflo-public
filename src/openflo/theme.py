@@ -67,11 +67,9 @@ def dialog_dark_on(widget):
     return False
 
 
-def theme_figure_dark(fig):
-    """Recolour a matplotlib Figure to the dark plot palette (figure, axes,
-    ticks, labels, spines, grid, legend, suptitle) for dark-mode previews /
-    exports. Best-effort."""
-    pal = THEMES[THEME_ALL_DARK]
+def _apply_figure_palette(fig, pal) -> None:
+    """Recolour a matplotlib Figure (figure, axes, ticks, labels, spines,
+    grid, legend, suptitle) to ``pal``'s plot colours. Best-effort."""
     bg, fg = pal['plot_bg'], pal['plot_fg']
     spine, grid = pal['plot_spine'], pal['plot_grid']
     try:
@@ -92,11 +90,26 @@ def theme_figure_dark(fig):
                 leg.get_frame().set_edgecolor(spine)
                 for t in leg.get_texts():
                     t.set_color(fg)
+                leg.get_title().set_color(fg)
         sup = getattr(fig, '_suptitle', None)
         if sup is not None:
             sup.set_color(fg)
     except Exception:  # noqa: BLE001 - figure colouring is cosmetic
         pass
+
+
+def theme_figure_dark(fig) -> None:
+    """Recolour a matplotlib Figure to the dark plot palette (figure, axes,
+    ticks, labels, spines, grid, legend, suptitle) for dark-mode previews /
+    exports. Best-effort."""
+    _apply_figure_palette(fig, THEMES[THEME_ALL_DARK])
+
+
+def theme_figure_light(fig) -> None:
+    """Recolour a matplotlib Figure to the light plot palette (figure, axes,
+    ticks, labels, spines, grid, legend, suptitle) for light-surface exports
+    and HTML reports. Best-effort."""
+    _apply_figure_palette(fig, THEMES[THEME_LIGHT])
 
 
 def match_dialog(fig, widget) -> bool:
@@ -108,13 +121,12 @@ def match_dialog(fig, widget) -> bool:
     return dark
 
 
-def _dark_for_save(fig):
-    """Recolour a light ``fig`` dark (``theme_figure_dark``) and return a
-    callable that puts every colour it changed back, so a Dark export of a
-    light preview is dark without changing the preview. A figure that is
-    already dark is left alone (the callable does nothing)."""
+def _recolor_for_save(fig, to_dark: bool):
+    """Temporarily recolour ``fig`` dark (``to_dark=True``) or light
+    (``to_dark=False``) and return a callable that restores every colour it
+    changed. Leaves ``fig`` alone when its facecolor already matches."""
     from matplotlib.colors import to_hex
-    if _is_dark(to_hex(fig.get_facecolor())):
+    if _is_dark(to_hex(fig.get_facecolor())) == to_dark:
         return lambda: None
     saved = []                         # (setter, its old value)
 
@@ -151,23 +163,45 @@ def _dark_for_save(fig):
             keep(frame.set_edgecolor, frame.get_edgecolor())
             for t in leg.get_texts():
                 keep(t.set_color, t.get_color())
+            title = leg.get_title()
+            keep(title.set_color, title.get_color())
     for t in fig.texts:
         keep(t.set_color, t.get_color())
-    theme_figure_dark(fig)
-    # Free text (annotations, figure captions) that theme_figure_dark leaves
-    # alone: dark ink would vanish on the dark face.
-    fg = THEMES[THEME_ALL_DARK]['plot_fg']
+    if to_dark:
+        theme_figure_dark(fig)
+        fg = THEMES[THEME_ALL_DARK]['plot_fg']
+    else:
+        theme_figure_light(fig)
+        fg = THEMES[THEME_LIGHT]['plot_fg']
+    # Free text (annotations, figure captions) that palette theming leaves
+    # alone: dark ink would vanish on dark, and light ink on white.
     for t in [*fig.texts, *(t for ax in fig.axes for t in ax.texts)]:
-        if _is_dark(to_hex(t.get_color())):
+        if _is_dark(to_hex(t.get_color())) == to_dark:
             t.set_color(fg)
 
-    def undo():
+    def undo() -> None:
         for setter, value in reversed(saved):
             try:
                 setter(value)
             except Exception:  # noqa: BLE001 - restoring colours is cosmetic
                 pass
     return undo
+
+
+def _dark_for_save(fig):
+    """Recolour a light ``fig`` dark (``theme_figure_dark``) and return a
+    callable that puts every colour it changed back, so a Dark export of a
+    light preview is dark without changing the preview. A figure that is
+    already dark is left alone (the callable does nothing)."""
+    return _recolor_for_save(fig, to_dark=True)
+
+
+def light_for_save(fig):
+    """Recolour a dark ``fig`` light (``theme_figure_light``) and return a
+    callable that puts every colour it changed back, so White/Translucent
+    exports and HTML reports from a dark preview stay legible without
+    changing the preview. A figure that is already light is left alone."""
+    return _recolor_for_save(fig, to_dark=False)
 
 
 def _provenance_footer(fig):
@@ -318,20 +352,26 @@ def savefig_background(fig, path, background=DEFAULT_EXPORT_BACKGROUND,
         return
     else:                              # White
         kw['facecolor'] = 'white'
+    unlight = (light_for_save(fig) if background in ('White', 'Translucent')
+               else None)
     restore = []
-    if axes_alpha is not None:
-        for ax in fig.axes:
-            restore.append((ax, ax.patch.get_facecolor()))
-            ax.patch.set_facecolor((1.0, 1.0, 1.0, axes_alpha))
-    _drop = _provenance_footer(fig)
+    _drop = None
     try:
+        if axes_alpha is not None:
+            for ax in fig.axes:
+                restore.append((ax, ax.patch.get_facecolor()))
+                ax.patch.set_facecolor((1.0, 1.0, 1.0, axes_alpha))
+        _drop = _provenance_footer(fig)
         with matplotlib.rc_context(figure_rc()):
             fig.savefig(path, dpi=dpi, bbox_inches=bbox, edgecolor='none',
                         **kw)
     finally:
-        _drop()
+        if _drop is not None:
+            _drop()
         for ax, fc in restore:
             ax.patch.set_facecolor(fc)
+        if unlight is not None:
+            unlight()
 
 
 # The 'sleek' palette — a refined, near-black / off-white look with a cool accent

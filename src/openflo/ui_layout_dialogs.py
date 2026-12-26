@@ -23,7 +23,7 @@ from .layout_page import (
     stats_item,
     text_item,
 )
-from .tool_window import bind_right_click
+from .tool_window import bind_right_click, scrolled_body
 from .ui_logic import resolve_channel
 from .ui_tips import auto_tip
 
@@ -61,7 +61,6 @@ class ItemDialog(tk.Toplevel):
     def __init__(self, parent, item, choices, on_ok):
         super().__init__(parent)
         self.transient(parent)
-        self.resizable(False, False)
         self.item = dict(item)
         self.on_ok = on_ok
         self.ed = parent.ed
@@ -72,8 +71,12 @@ class ItemDialog(tk.Toplevel):
         kind = self.item['kind']
         self.title({'plot': "Plot", 'stats': "Statistics", 'chart': "Chart",
                     'text': "Text"}[kind])
-        self.body = ttk.Frame(self, padding=12)
-        self.body.pack(fill='both', expand=True)
+        bb = ttk.Frame(self, padding=(12, 6, 12, 12))
+        bb.pack(side='bottom', fill='x')
+        ttk.Button(bb, text="Cancel", command=self.destroy).pack(side='right')
+        ttk.Button(bb, text="OK", default='active', command=self._ok).pack(
+            side='right', padx=(0, 6))
+        self.body = scrolled_body(self, padding=(12, 12, 12, 4))
         getattr(self, f'_build_{kind}')()
         if kind in ('plot', 'chart'):
             lc = ttk.Button(self.body, text="Layer colors…",
@@ -82,11 +85,6 @@ class ItemDialog(tk.Toplevel):
             auto_tip(lc, "Set the color of each sample / population layer "
                          "of this item. Unset layers follow the default "
                          "colors (toolbar Colors…).")
-        bb = ttk.Frame(self.body)
-        bb.grid(row=99, column=0, columnspan=2, sticky='e', pady=(12, 0))
-        ttk.Button(bb, text="Cancel", command=self.destroy).pack(side='right')
-        ttk.Button(bb, text="OK", default='active', command=self._ok).pack(side='right',
-                                                         padx=(0, 6))
         self.bind('<Escape>', lambda _e: self.destroy())
         try:
             self.grab_set()
@@ -569,20 +567,18 @@ class LayerColorsDialog(tk.Toplevel):
         super().__init__(parent)
         self.title("Layer colors")
         self.transient(parent)
-        self.resizable(False, False)
         self.on_ok = on_ok
         self.colors = dict(current or {})
-        body = ttk.Frame(self, padding=12)
-        body.pack(fill='both', expand=True)
+        bb = ttk.Frame(self, padding=(12, 6, 12, 12))
+        bb.pack(side='bottom', fill='x')
+        ttk.Button(bb, text="Cancel", command=self.destroy).pack(side='right')
+        ttk.Button(bb, text="OK", default='active', command=self._ok).pack(
+            side='right', padx=(0, 6))
+        body = scrolled_body(self, padding=(12, 12, 12, 4))
         self.rows = ttk.Frame(body)
         self.rows.pack(anchor='w')
         self.layers = layers                  # [(layer id, label, colour)]
         self._draw()
-        bb = ttk.Frame(body)
-        bb.pack(anchor='e', pady=(10, 0))
-        ttk.Button(bb, text="Cancel", command=self.destroy).pack(side='right')
-        ttk.Button(bb, text="OK", default='active', command=self._ok).pack(side='right',
-                                                         padx=(0, 6))
 
     def _draw(self):
         for w in self.rows.winfo_children():

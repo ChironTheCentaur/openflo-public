@@ -50,7 +50,6 @@ from typing import TYPE_CHECKING, Any
 import numpy as np
 
 from .exceptions import WspParseError
-from .gatingml import xml_local
 from .scales import OPEN
 
 if TYPE_CHECKING:
@@ -77,24 +76,24 @@ class DivaUnreadable(WspParseError):
 
 def is_diva_xml(path: str | os.PathLike[str]) -> bool:
     """True when `path` is an XML file whose root element is ``<bdfacs>``
-    (a FACSDiva experiment export). Reads only the start of the file."""
+    (a FACSDiva experiment export). Streams only the prolog and refuses
+    files declaring DTD subsets or entities."""
+    from .wsp_reader import xml_file_prolog
     try:
-        for _ev, el in ET.iterparse(path, events=('start',)):
-            return xml_local(el.tag) == 'bdfacs'
-    except (ET.ParseError, OSError):
+        has_entities, root_tag = xml_file_prolog(path)
+    except OSError:
         return False
-    return False
+    return (not has_entities) and root_tag == 'bdfacs'
 
 
 def parse_diva(path: str | os.PathLike[str]) -> ET.Element:
     """The ``<bdfacs>`` root of the FACSDiva XML at `path`. Raises
     DivaUnreadable for a file that is missing, not XML, declares entities
     (as WspReader refuses them) or is not a FACSDiva export."""
-    from .wsp_reader import xml_declares_entities
+    from .wsp_reader import xml_file_prolog
     try:
-        with open(path, 'rb') as fh:
-            head = fh.read(1 << 20)
-        if xml_declares_entities(head):
+        has_entities, _root = xml_file_prolog(path)
+        if has_entities:
             raise DivaUnreadable(
                 f'refusing a FACSDiva XML with a DTD or entity declaration: '
                 f'{os.path.basename(str(path))}')

@@ -47,6 +47,7 @@ class SliderMixin(EditorMixin):
         # If the X channel changed, seed the slider value(s) from the
         # current gate-on-this-channel (or the axis midpoint).
         if x != self._slider_channel:
+            self._slider_dragging = False
             self._slider_channel = x
             self._slider_gate_id = self._find_1d_gate_id_for(x)
             self._seed_sliders_from_gate(xl, xh)
@@ -125,7 +126,7 @@ class SliderMixin(EditorMixin):
         # Stored units, said so: no intensity can be given for it.
         return f"{text} stored" if is_unknown_spec(spec) else text
 
-    def _commit_slider_to_gate(self, refresh_tree=True):
+    def _commit_slider_to_gate(self, refresh_tree=True, checkpoint=True):
         """Build (or update) the 1D gate that matches the current slider
         state. Only the user-drag handlers and the explicit kind-switch
         path (when an existing gate would be silently mis-interpreted)
@@ -153,7 +154,7 @@ class SliderMixin(EditorMixin):
                 lo, hi = hi, lo
             new_gate = {'kind': 'interval', 'channel': ch, 'lo': lo, 'hi': hi}
         # _add_gate replaces the existing 1D gate on this (channel, parent).
-        self._slider_gate_id = self._add_gate(new_gate)
+        self._slider_gate_id = self._add_gate(new_gate, checkpoint=checkpoint)
         if refresh_tree:
             self._refresh_gate_list()
         self._redraw_only_gates()
@@ -161,6 +162,7 @@ class SliderMixin(EditorMixin):
     def _on_slider_release(self, *_):
         """End of a slider drag: rebuild the gate tree once, so its rows show
         the final value. Bound to <ButtonRelease-1> on both scales."""
+        self._slider_dragging = False
         if self._slider_channel:
             self._refresh_gate_list()
 
@@ -168,6 +170,7 @@ class SliderMixin(EditorMixin):
         """Threshold ↔ Interval radio toggle. Updates the slider UI; only
         re-commits to a gate if one already exists for this channel (so
         the user's intent of 'change kind of my gate' takes effect)."""
+        self._slider_dragging = False
         self._update_slider_ui()
         if self._slider_gate_id and self._slider_gate_id in self._gates:
             self._commit_slider_to_gate()
@@ -175,18 +178,22 @@ class SliderMixin(EditorMixin):
     def _on_slider_lo(self, *_):
         if self._slider_updating:
             return
-        # Fires continuously while dragging -> skip the tree rebuild; it
-        # happens once in _on_slider_release.
-        self._commit_slider_to_gate(refresh_tree=False)
+        # Fires continuously while dragging -> checkpoint once on the first
+        # tick and defer the tree rebuild to _on_slider_release.
+        first = not getattr(self, '_slider_dragging', False)
+        self._slider_dragging = True
+        self._commit_slider_to_gate(refresh_tree=False, checkpoint=first)
         if self._filters_to_gated():
             self._schedule_replot(150)
 
     def _on_slider_hi(self, *_):
         if self._slider_updating:
             return
-        # Fires continuously while dragging -> skip the tree rebuild; it
-        # happens once in _on_slider_release.
-        self._commit_slider_to_gate(refresh_tree=False)
+        # Fires continuously while dragging -> checkpoint once on the first
+        # tick and defer the tree rebuild to _on_slider_release.
+        first = not getattr(self, '_slider_dragging', False)
+        self._slider_dragging = True
+        self._commit_slider_to_gate(refresh_tree=False, checkpoint=first)
         if self._filters_to_gated():
             self._schedule_replot(150)
 

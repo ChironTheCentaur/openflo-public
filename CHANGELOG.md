@@ -75,6 +75,33 @@ this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
   Remove dropdowns on one row, and its buttons are a 3 x 3 grid without
   Delete all (still in Edit > Delete all gates and the sample right-click
   Remove menu). Max points takes a typed value through Events > Custom….
+- **CytoNorm batch normalization (`CytoNorm`).** The quantile target is now
+  the element-wise mean of per-batch quantiles (`goal="mean"`) rather than
+  pooled-event quantiles, preventing bimodal distortion on shifted unimodal
+  populations. Values beyond the fitted quantile knots now extrapolate with
+  a slope-1 constant boundary shift instead of clamping flat, and
+  `CytoNorm.qc()` measures batch spread directly against the mean-quantile
+  goal.
+- **Cell-cycle singlet gating (`FlowSample.cell_cycle_model`).** Pulse-width
+  channels (`-W` / `WIDTH`) now gate singlets on a constant pulse-width band
+  around the median width instead of the `A/W` ratio (which discarded G2/M
+  singlets and kept G1-G1 doublets). Pulse-height channels (`-H`) continue
+  gating on `A/H`.
+- **Shared clustering nearest-neighbor assignment (`shared_cluster_labels`).**
+  When pooled events exceed the clustering cap, 1-NN assignment now queries
+  only the area (`-A`) channels selected by `default_cluster_channels`,
+  excluding fluorescence `-H` and `-W` channels from the KDTree.
+- **Spectral bead controls (`build_reference_spectra`).** Single-stain bead
+  controls (`beads=True`) no longer subtract cellular autofluorescence when
+  building their reference spectrum, while retaining the unstained
+  `Autofluorescence` endmember for cellular unmixing.
+- **Acquisition QC flow-rate outlier threshold (`AcquisitionQC`).** Flow-rate
+  MAD outlier detection now scales MAD by the normal consistency factor
+  (`1.4826`) so the configured threshold matches standard deviations.
+- **Spreadsheet formula neutralization (`table_export`).** Text cells
+  starting with spreadsheet formula triggers (`=`, `+`, `-`, `@`, tab, or
+  carriage return) are now prefixed with a leading apostrophe in CSV and
+  Excel exports while preserving numeric values and signed numeric strings.
 
 ### Fixed
 - **Projects open again without unpacking again.** Opening a project
@@ -92,6 +119,111 @@ this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
   saved with their numbers. Files that only share a name (instruments reuse file names every
   day) are never loaded on their own: the missing-files question names the
   projects holding them and the user picks.
+- **Mobile/Document compensation persistence.** Toggling compensation with
+  `Document.set_compensation` and saving a session now writes a fresh data
+  sidecar instead of copying stale pre-change sidecar bytes, preventing
+  double compensation after reopening.
+- **GPU compensation precision.** CuPy and PyTorch GPU compensation
+  providers now return `float64` arrays instead of casting back to integer
+  FCS input dtypes, preventing integer wraparound on negative compensated
+  values.
+- **Core FCS, compensation, gating, and statistics.**
+  - `optimize_compensation` now decodes FCS `$PnE` log amplification and
+    `$PnG` gain keywords (with missing-`$PnR` fallback) rather than reading
+    raw integer events.
+  - Space-padded `$PnN` channel names are stripped on load so `$SPILL` and
+    `$SPILLOVER` matching succeeds.
+  - `FlowSample.recompensate` strips metadata keys from guessed transform
+    specs instead of raising `TypeError`, and compensation isolates `NaN`
+    values in one detector from blanking uncoupled channels.
+  - `FlowSample._evaluate_gate_on` now evaluates polygons in `float64` and
+    honors imported FlowJo curved `edge_axes`, matching interactive gating.
+  - `population_stats` fills missing keys from `DEFAULT_STAT_FORMS` when
+    given a partial `stat_forms` dict.
+  - Quadrant gate dragging resolves corners geometrically rather than by
+    label substrings, so renamed or imported quadrants move cleanly.
+  - FlowJo `.wsp` export omits descendants of non-exportable filtering
+    gates (`autoclean`, cluster, category) instead of re-parenting them
+    under root, and notes omitted gates in the export summary; `.wsp` import
+    maps `-INF` bounds to negative sentinels.
+  - `diffexp.marker_expression` omits samples missing `label_col` instead of
+    summarizing all events; `_rm_anova` centers within subjects so identical
+    groups yield `p = 1.0` instead of `F = inf, p = 0.0`; `pair_key` strips
+    `.fcs`/`.lmd` extensions and removes group tokens at alphanumeric
+    boundaries only (so `D1_Stim` and `D1_Ctrl` still pair, but `D1Stim` and
+    `D1Ctrl`, with no separator, no longer do); `fcs_timestep` returns `None` when `$BTIM` equals
+    `$ETIM`; auto-clean viability detection reads `$PnS` channel labels;
+    TriMAP runs use a scoped NumPy RNG seed; HTML report tables render
+    `NaN`/`None` values as `NA`.
+  - `table_export` detects locale decimal separators without calling
+    non-thread-safe `locale.setlocale`, sanitizes `pd.MultiIndex` levels and
+    level names, and `csvs_to_workbook` reads semicolon-delimited locale CSVs
+    cleanly.
+  - Hardened XML entity guards across DiVa, Gating-ML, `.wsp` import, and
+    `.wsp` export using streaming expat prolog scanning (covering UTF-16 and
+    `>1 MiB` prologs); project archive manifest reading now stream-caps reads
+    and reports corrupt zip entries as `ProjectArchiveError`; unnamed cyclic
+    boolean gates no longer hit `RecursionError` in `_gate_base_identity`.
+  - Debarcoding second-pass scaling (`debarcode`) skips empty or low-separation
+    noise slots instead of amplifying debris into false positives; Gating-ML
+    transform import/export validates required finite parameters and domains
+    eagerly and ignores `<custom_info>` children inside `<transformation>`.
+  - Compliance records now bind signature metadata (`signer`, `meaning`,
+    `time`, `manifest_sha256`) with `signature_sha256`, detect unhashed files
+    fail-closed, support verifying against explicit audit entries, and reject
+    malformed records cleanly; provenance manifests derive real `FlowSample`
+    event counts from `len(sample.data)`, list cytometry/clustering package
+    versions, populate session parameters and timestamps in `MethodsWindow`,
+    and record manual compensation and non-logicle transforms in the Methods
+    paragraph.
+- **Desktop dark/midnight UI and responsiveness.**
+  - Styled hover, pressed, selected, and disabled ttk states across buttons,
+    menubuttons, entries, comboboxes, spinboxes, scales, and scrollbars in
+    dark and midnight themes; live theme switches now recolor existing
+    `tk.Menu` dropdowns, `Text`/`Listbox` selections, and `TCombobox`
+    popdowns without a restart.
+  - Re-themed secondary analysis figures (`ui_batch_normalize`,
+    `ui_mass_cytometry`, `ui_polyfunction`, `ui_run_compare`, `ui_refit`)
+    after `fig.clear()` and colored Matplotlib legend titles in dark and
+    midnight modes; `White` and `Translucent` figure exports and HTML report
+    plots temporarily recolor dark figures light and restore the dark preview
+    afterward.
+  - Multi-monitor dialog clamping no longer pulls windows on secondary
+    monitors back onto the primary monitor; slider drags coalesce into one
+    undo checkpoint per gesture; closing the Voltage dialog mid-run no
+    longer leaks the busy counter; main scatter plots rasterize cleanly and
+    clip continuous marker color scales to the 0.5-99.5th percentiles.
+  - Made tall dialogs (`_edit_autoclean_params`, `SpectralUnmixDialog`,
+    `OptimizeCompensationDialog`, `ItemDialog`, `LayerColorsDialog`) resizable
+    with scrollable bodies and pinned bottom action buttons.
+  - Background workers for HTML report export, FlowJo `.wsp` export,
+    clustering, transform changes, and population FCS export now snapshot
+    editor state and channel labels on the Tk thread before running off-thread;
+    `async_task._alive` returns `False` on `TclError`, `BusyStrip` guards
+    `<Destroy>`, and workspace Cancel terminates process trees asynchronously
+    without blocking the Tk thread.
+  - Color-blind safe colors now apply consistently to label scatter plots,
+    3D viewer gates/clusters, and Quick Preview (while layout panels keep each
+    gate's own color for both outlines and labels); `FlowSample.plot(color_by='cluster')`,
+    `FlowExperiment.compare_conditions`, and `cli_plots.save_group_pair_scatters`
+    honor `default_palette()` with discrete colors and gray unclassified noise.
+- **Mobile app and Document RPC.**
+  - Enforced `max_events` caps across `open_session` (including `.npz` and
+    `.csv` sidecars) and `import_wsp`; recorded gate, template,
+    compensation, sample-removal, and channel-label edits in `Document`
+    session audit trails.
+  - Rejected in-flight and future worker bridge promises immediately if the
+    Pyodide Web Worker crashes or throws after initialization, and darkened
+    mobile dark-mode accent button text and light-mode colorblind-safe gate
+    colors to meet WCAG AA contrast.
+  - Confined Android Play Billing flow launch to the UI thread with atomic
+    callback completion and connection teardown on plugin destroy; reopened
+    evicted IndexedDB handles automatically on `onclose`/`InvalidStateError`;
+    cleaned up Pyodide MEMFS exports, failed uploads, Gating-ML staging files,
+    and reset/empty snapshot folders.
+- **In-app updater.** Pinned `pip` updates to the reported release tag and
+  allowed clean single-commit orphan public-mirror checkouts to update
+  without failing fast-forward checks.
 
 ## [3.1.1] - 2026-11-19
 

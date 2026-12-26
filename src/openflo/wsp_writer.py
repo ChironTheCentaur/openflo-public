@@ -864,7 +864,13 @@ class WspWriter:
             # The element as FlowJo wrote it (read namespace-stripped), with
             # its namespaces put back and its two dimensions named as this
             # export names them ('Comp-' where the sample is compensated).
-            raw = ET.fromstring((g.get('flowjo') or {}).get('xml') or '<EllipsoidGate/>')
+            from .wsp_reader import xml_declares_entities
+            xml_text = (g.get('flowjo') or {}).get('xml') or '<EllipsoidGate/>'
+            if xml_declares_entities(xml_text.encode('utf-8')):
+                raise ValueError(
+                    "refusing to serialize FlowJo gate XML with a DTD or "
+                    "entity declaration")
+            raw = ET.fromstring(xml_text)
             _emit_flowjo_element(gate_wrap, raw, [g['x_channel'], g['y_channel']])
         else:
             log.info(f"[WspWriter] unknown gate kind {kind!r} — skipped")

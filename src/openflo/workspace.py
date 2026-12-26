@@ -2225,7 +2225,15 @@ class WorkspacePanel(ttk.Frame):
         """Main-thread driver: one child process at a time, cancel terminates,
         crash/OOM requeues once with fewer events."""
         if self._cancel_requested:
-            self._kill_current()
+            killing = getattr(self, '_killing', None)
+            if killing is None:
+                self._kill_current(blocking=False)
+                killing = getattr(self, '_killing', None)
+            if killing is not None and killing.is_alive():
+                self.status_var.set("Canceling…")
+                self.after(150, self._pump_jobs)
+                return
+            self._killing = None
             self._jobs.clear()
             self._beads = None      # its thread ends on its own; unused
             self._finish(f"Canceled. → {self._out_dir}", done=False)
@@ -2481,7 +2489,7 @@ class WorkspacePanel(ttk.Frame):
         self._failures = getattr(self, '_failures', []) + [f"{label}: {why}"]
         self.status_var.set(f"[{n}/{self._total}] {label}: ✗ {why}")
 
-    def _kill_current(self) -> None:
+    def _kill_current(self, blocking: bool = True) -> None:
         import shutil
         import subprocess
         import sys
@@ -2500,35 +2508,51 @@ class WorkspacePanel(ttk.Frame):
             threading.Thread(target=_reap, daemon=True).start()
         cur, self._cur = self._cur, None
         if cur is None:
+            if blocking:
+                killing = getattr(self, '_killing', None)
+                if killing is not None and killing.is_alive():
+                    killing.join(timeout=12.0)
+                self._killing = None
             return
         proc = cur['proc']
         # The process group the child leads (start_new_session in
         # _launch_next), read while it is still alive so its id cannot have
         # been reused by the time it is signalled.
         pgid = own_process_group(proc)
-        try:
-            if proc.poll() is None:
-                if sys.platform == 'win32':
-                    # Kill the whole tree: the job process AND Phenograph's pool.
-                    subprocess.run(['taskkill', '/F', '/T', '/PID', str(proc.pid)],
-                                   capture_output=True, timeout=10,
-                                   creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
-                else:
-                    # The whole group, as taskkill /T does on Windows.
-                    # terminate() alone stopped only the job process: on Linux
-                    # and macOS Phenograph's pool and the Louvain binaries kept
-                    # running after Cancel (test_workspace_job_driver caught a
-                    # grandchild still alive).
-                    signal_process_group(proc, pgid, 'SIGTERM')
-                try:
-                    proc.wait(timeout=5)
-                except Exception:  # noqa: BLE001 - any wait failure falls through to kill()
-                    proc.kill()
-            # Anything of the tree that outlived its leader.
-            signal_process_group(None, pgid, 'SIGKILL')
-        except Exception as exc:  # noqa: BLE001 - noted; Cancel must finish and clean up the job folder
-            note_handled("stop the job's process tree", exc)
-        shutil.rmtree(cur['jobdir'], ignore_errors=True)
+        jobdir = cur['jobdir']
+
+        def _terminate_cur() -> None:
+            try:
+                if proc.poll() is None:
+                    if sys.platform == 'win32':
+                        # Kill the whole tree: the job process AND Phenograph's pool.
+                        subprocess.run(
+                            ['taskkill', '/F', '/T', '/PID', str(proc.pid)],
+                            capture_output=True, timeout=10,
+                            creationflags=getattr(
+                                subprocess, 'CREATE_NO_WINDOW', 0))
+                    else:
+                        # The whole group, as taskkill /T does on Windows.
+                        # terminate() alone stopped only the job process: on Linux
+                        # and macOS Phenograph's pool and the Louvain binaries kept
+                        # running after Cancel (test_workspace_job_driver caught a
+                        # grandchild still alive).
+                        signal_process_group(proc, pgid, 'SIGTERM')
+                    try:
+                        proc.wait(timeout=5)
+                    except Exception:  # noqa: BLE001 - any wait failure falls through to kill()
+                        proc.kill()
+                # Anything of the tree that outlived its leader.
+                signal_process_group(None, pgid, 'SIGKILL')
+            except Exception as exc:  # noqa: BLE001 - noted; Cancel must finish and clean up the job folder
+                note_handled("stop the job's process tree", exc)
+            shutil.rmtree(jobdir, ignore_errors=True)
+
+        if blocking:
+            _terminate_cur()
+        else:
+            from .async_task import run_async
+            self._killing = run_async(self, _terminate_cur)
 
     def _finish(self, msg: str, done: bool = True) -> None:
         self._cur = None

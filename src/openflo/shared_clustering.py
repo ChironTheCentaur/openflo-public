@@ -467,11 +467,14 @@ def shared_cluster_labels(samples, cluster_task, names=None):
             lab[ok] = som['meta_of_node'][som_assign(X[ok], som['weights'])]
             labels.append(lab)
         return labels, channels, columns, display
+    from .channel_roles import default_cluster_channels
+    fit_channels = default_cluster_channels(channels) or list(channels)
+    fit_idx = [channels.index(c) for c in fit_channels]
     plab = pooled.data['cluster'].to_numpy(dtype=int)
     ref = plab >= 0
     tree = None
     if ref.any() and (total > cap or not ref.all()):
-        tree = KDTree(pooled.data[channels].to_numpy(dtype=float)[ref])
+        tree = KDTree(pooled.data[fit_channels].to_numpy(dtype=float)[ref])
     ref_lab = plab[ref]
     labels, at = [], 0
     for s, cols, ix in zip(samples, columns, picked, strict=True):
@@ -479,7 +482,7 @@ def shared_cluster_labels(samples, cluster_task, names=None):
         lab[ix] = plab[at:at + len(ix)]
         at += len(ix)
         if tree is not None:
-            X = s.data[cols].to_numpy(dtype=float)
+            X = s.data[[cols[i] for i in fit_idx]].to_numpy(dtype=float)
             # One rule for every finite event, pooled or not: the label of
             # its nearest labelled pooled event. PhenoGraph leaves the
             # events of tiny clusters at -1; kept for pooled events only,

@@ -140,6 +140,10 @@ class _Sample:
     # ``(path, _stamp(path))`` of the sidecar and its transform record as
     # they were when read; a save refuses to copy them once changed.
     stamps: tuple[tuple[str, Any], ...] = ()
+    # True once in-memory event data diverged from ``sidecar`` on disk
+    # (e.g. set_compensation); save_session writes fresh sidecar data instead
+    # of copying the stale file from disk.
+    sidecar_dirty: bool = False
 
 
 # The case folding of `_key`: os.path.normcase, which folds case on
@@ -263,6 +267,20 @@ def _copy_file(f: Any, src: str) -> None:
         shutil.copyfileobj(inp, f)
 
 
+def _write_npz(f: Any, df: Any) -> None:
+    """Write DataFrame `df` as an uncompressed .npz sidecar into binary file `f`."""
+    from .session_sidecar import write_frame_to
+    if not write_frame_to(df, f):
+        raise DocumentError("sidecar frame could not be encoded as binary .npz")
+
+
+def _write_csv_bytes(f: Any, df: Any) -> None:
+    """Write DataFrame `df` as raw UTF-8 CSV into binary file `f` (internal
+    sidecar, matching editor_session without spreadsheet formula quoting)."""
+    from .session_sidecar import write_sidecar_csv_to
+    write_sidecar_csv_to(df, f)
+
+
 def _heading_note(heading: str, col: str) -> str:
     """What ``gating.stat_column_heading`` put after column `col`'s title
     (``'(linear)'`` from ``'Median FL1-A (linear)'``); '' when nothing."""
@@ -291,11 +309,15 @@ class Document:
     and rCV forms (``gating.DEFAULT_STAT_FORMS`` when None, as the
     editor's Preferences default)."""
 
-    def __init__(self, *, labels: str = '', qc: bool = False,
-                 stat_forms: Mapping[str, str] | None = None) -> None:
+    def __init__(
+            self, *, labels: str = '', qc: bool = False,
+            stat_forms: Mapping[str, str] | None = None,
+            event_cap_check: Callable[[str, str], None] | None = None,
+    ) -> None:
         self.labels = labels
         self.qc = bool(qc)
         self.stat_forms = dict(stat_forms) if stat_forms else None
+        self._event_cap_check = event_cap_check
         self._samples: dict[str, _Sample] = {}
         self._seqs: dict[str, int] = {}
         # Samples of an opened session whose files were not found, kept so
@@ -311,10 +333,21 @@ class Document:
         # Marker labels named in this document (set_channel_label): over
         # every session's and file's, and saved with the session's own.
         self._labels: dict[str, str] = {}
-        # This document's own provenance records (channel_labels.set), put
-        # after the opened session's trail when it is saved.
+        # This document's own provenance records (gating, compensation,
+        # channel labels, sample edits), appended after the opened session's
+        # trail when saved.
         self._trail: list[dict[str, Any]] = []
         self._active: str | None = None
+
+    def _audit(self, action: str, **details: Any) -> None:
+        """Append one provenance entry to ``self._trail`` in the desktop
+        audit-trail format."""
+        from datetime import datetime
+        self._trail.append({
+            'time': datetime.now().isoformat(timespec='seconds'),
+            'action': action,
+            'details': details,
+        })
 
     # ── opening ───────────────────────────────────────────────────────────
 
@@ -345,6 +378,8 @@ class Document:
         which keeps one sample per file."""
         from .sample_prep import prepare_fcs_sample, sample_name_for
         path = os.path.abspath(str(path))
+        if self._event_cap_check is not None:
+            self._event_cap_check(path, 'fcs')
         s = prepare_fcs_sample(path, None, labels=self.labels,
                                qc_default=self.qc)
         self._read_from(path)
@@ -539,6 +574,12 @@ class Document:
             plan = plan_session(data, sess_dir, data_dir=data_dir)
         except SessionError as exc:
             raise DocumentError(str(exc)) from exc
+        if self._event_cap_check is not None:
+            for p in plan.samples:
+                if p.staged and p.processed_path and p.load_found:
+                    self._event_cap_check(p.processed_path, 'sidecar')
+                elif p.raw_found and p.raw_path:
+                    self._event_cap_check(p.raw_path, 'fcs')
         self._read_from(path)
         # The labels it set (relabels, a template's), not read from a file:
         # an FCS export writes them (channel_label_trail). One set here
@@ -615,6 +656,8 @@ class Document:
         from .transform_sidecar import transforms_sidecar_path
         prep = p.prep or {}
         if p.processed_path and p.load_found:
+            if self._event_cap_check is not None:
+                self._event_cap_check(p.processed_path, 'sidecar')
             # Read here: the sidecar and its transform record.
             record = transforms_sidecar_path(p.processed_path)
             stamps = ((p.processed_path, _stamp(p.processed_path)),
@@ -645,6 +688,8 @@ class Document:
             raw = p.raw_path
         else:
             return None, '', ()
+        if self._event_cap_check is not None:
+            self._event_cap_check(raw, 'fcs')
         s = prepare_fcs_sample(raw, prep, labels=self.labels,
                                qc_default=self.qc)
         self._read_from(raw)
@@ -705,6 +750,9 @@ class Document:
         from .wsp_open import gates_on_sample, plan_wsp
         path = str(path)
         plan = plan_wsp(path, locator)
+        if self._event_cap_check is not None:
+            for rec in plan.samples:
+                self._event_cap_check(rec.fcs_path, 'fcs')
         self._read_from(path)
         names: list[str] = []
         uncompensated: list[list[str]] = []
@@ -784,6 +832,7 @@ class Document:
                 raise DocumentError(f"no sample named {sample!r}")
         if self._active == sample:
             self._active = next(iter(self._samples), None)
+        self._audit('sample.remove', sample=sample)
 
     # ── listing ───────────────────────────────────────────────────────────
 
@@ -900,14 +949,12 @@ class Document:
             self._labels[channel] = text
         else:
             self._labels.pop(channel, None)
-        from datetime import datetime
         # In the provenance trail as the editor records a relabel, so a
         # saved session reopened (here or on the desktop) knows the label
         # was set, not read from a file, and an FCS export writes it.
-        self._trail.append({'time': datetime.now().isoformat(timespec='seconds'),
-                            'action': 'channel_labels.set',
-                            'details': {'source': 'Label a channel', 'labels': {channel: text},
-                                        'explicit': {channel: text} if text else {}}})
+        self._audit('channel_labels.set', source='Label a channel',
+                    labels={channel: text},
+                    explicit={channel: text} if text else {})
 
     def gate(self, sample: str, gid: str) -> dict[str, Any]:
         """A copy of gate `gid` of sample `sample`."""
@@ -985,6 +1032,8 @@ class Document:
         self._operands_ok(rec, g)
         added = gate_store.add_gate(rec.gates, rec.order, g,
                                     self._new_id(sample), parent_id)
+        self._audit('gate.update' if added.replaced else 'gate.add',
+                    sample=sample, id=added.id, kind=g.get('kind'))
         return {'id': added.id, 'replaced': bool(added.replaced)}
 
     def add_quadrant(self, sample: str, x: str, y: str, x0: float,
@@ -1021,6 +1070,8 @@ class Document:
             ids.append(gate_store.add_gate(rec.gates, rec.order, g,
                                            self._new_id(sample),
                                            parent_id).id)
+        self._audit('gate.add_quadrant', sample=sample, ids=list(ids),
+                    quad_set=qs, x=x, y=y)
         return ids
 
     def copy_gates(self, sample: str, to: Sequence[str] | None = None, *,
@@ -1059,6 +1110,9 @@ class Document:
             out[t] = {'ids': [ids[g['id']] for g in pending if g['id'] in ids],
                       'removed': removed,
                       'missing': sorted(c for c in used if c not in cols)}
+        if targets:
+            self._audit('gate.copy', source=sample, targets=list(targets),
+                        replace=bool(replace), count=len(pending))
         return out
 
     def restore_gates(self, sample: str, gates: Sequence[Mapping[str, Any]]
@@ -1101,6 +1155,7 @@ class Document:
                 g['parent_id'] = old_to_new.get(parent, parent)
             if g.get('kind') == 'boolean' and g.get('operands'):
                 g['operands'] = [old_to_new.get(o, o) for o in g['operands']]
+        self._audit('gate.restore', sample=sample, ids=list(added))
         return old_to_new
 
     def apply_gatingml(self, path: str, samples: Sequence[str], *,
@@ -1158,6 +1213,9 @@ class Document:
             ids[name] = added
         if mismatches:
             notes += [MISMATCH_HEAD, *mismatch_lines(mismatches)]
+        self._audit('template.apply', source=os.path.basename(path),
+                    samples=list(targets), overwrite=bool(overwrite),
+                    count=len(gate_dicts))
         return {'status': applied_status(gate_dicts, template_source(path),
                                          overwrite, len(targets), lost,
                                          built_on),
@@ -1204,6 +1262,7 @@ class Document:
         keep = [k for k in ('color', 'enabled', 'name', 'open')
                 if k not in g]
         gate_store.update_gate(rec.gates, gid, g, keep)
+        self._audit('gate.update', sample=sample, id=gid, kind=g.get('kind'))
         return self.gate(sample, gid)
 
     def delete_gate(self, sample: str, gid: str) -> list[str]:
@@ -1212,7 +1271,9 @@ class Document:
         rec = self._get(sample)
         if gid not in rec.gates:
             raise DocumentError(f"{sample}: no gate {gid!r}")
-        return gate_store.remove_gate(rec.gates, rec.order, gid)
+        removed = gate_store.remove_gate(rec.gates, rec.order, gid)
+        self._audit('gate.delete', sample=sample, ids=list(removed))
+        return removed
 
     # ── numbers ───────────────────────────────────────────────────────────
 
@@ -1562,7 +1623,8 @@ class Document:
         event and gate is kept, and stored values move. Returns
         ``compensation`` as it now is, with ``'lost'``: how many events
         gained an unknown value."""
-        s = self._get(sample).data
+        rec = self._get(sample)
+        s = rec.data
         now = self.compensation(sample)
         if bool(on) == now['on']:
             return {**now, 'lost': 0}
@@ -1582,6 +1644,10 @@ class Document:
             raise
         except Exception as e:  # noqa: BLE001 - the engine's reason, to the caller
             raise DocumentError(f"{sample}: {e}") from e
+        if rec.sidecar:
+            rec.sidecar_dirty = True
+        self._audit('comp.set', sample=sample, on=bool(on),
+                    source='$SPILL' if on else 'off', lost=int(lost))
         return {**self.compensation(sample), 'lost': int(lost)}
 
     def to_view(self, sample: str, channel: str, values: Any,
@@ -1788,8 +1854,9 @@ class Document:
             raise DocumentError(f"{rec.name}: no gate {gate!r}")
         unknown = unknown_population_reason(
             rec.gates, gate, columns=list(rec.data.data.columns))
-        mask = np.asarray(cumulative_gate_mask(rec.gates, gate, rec.data.data,
-                                               cache={}), dtype=bool)
+        mask = np.asarray(cumulative_gate_mask(
+            rec.gates, gate, rec.data.data, cache={},
+            channel_labels=self._labels_of(rec)), dtype=bool)
         return mask, unknown
 
     def histogram(self, sample: str, channel: str, *,
@@ -1994,24 +2061,32 @@ class Document:
         return entry
 
     def _session_data(self, sess_dir: str) -> tuple[
-            dict[str, Any], list[tuple[str, str, tuple[tuple[str, Any], ...]]]]:
-        """``(session dict, [(sidecar to copy, its name in the data
-        folder, its stamps when read)])`` for a session saved in
-        `sess_dir` (see ``save_session``)."""
+            dict[str, Any], list[tuple[str, Any, str, Any]]]:
+        """``(session dict, [(kind, payload, stem, meta)])`` for a session
+        saved in `sess_dir` (see ``save_session``): ``kind`` is ``'copy'``
+        (existing sidecar path + stamps) or ``'write'`` (FlowSample + is_npz
+        flag for a sidecar dirtied after load)."""
         from datetime import datetime
 
         from .paths import safe_sidecar_name
         from .result_stamp import app_version, settle_gate_stamps
         from .session_format import SESSION_VERSION
+        from .session_sidecar import LEGACY_EXT, SIDECAR_EXT, frame_arrays
         from .view_tabs import gate_lists
         samples, copies = [], []
         for name, rec in self._samples.items():
             settle_gate_stamps(rec.gates)
             entry = self._entry(rec, sess_dir)
             if rec.sidecar:
-                ext = os.path.splitext(rec.sidecar)[1].lower()
-                stem = safe_sidecar_name(name) + ext
-                copies.append((rec.sidecar, stem, rec.stamps))
+                if rec.sidecar_dirty:
+                    is_npz = frame_arrays(rec.data.data) is not None
+                    ext = SIDECAR_EXT if is_npz else LEGACY_EXT
+                    stem = safe_sidecar_name(name) + ext
+                    copies.append(('write', rec.data, stem, is_npz))
+                else:
+                    ext = os.path.splitext(rec.sidecar)[1].lower()
+                    stem = safe_sidecar_name(name) + ext
+                    copies.append(('copy', rec.sidecar, stem, rec.stamps))
                 entry['_sidecar'] = stem
             samples.append(entry)
         sample_gates = gate_lists({n: r.gates for n, r in self._samples.items()},
@@ -2037,15 +2112,62 @@ class Document:
                 'sample_gates': sample_gates, **view}
         return data, copies
 
+    @staticmethod
+    def _build_sidecar_plan(copies: list[tuple[Any, ...]], data_dir: str
+                            ) -> tuple[list[tuple[Callable[[Any], None], str]],
+                                       list[str], list[tuple[str, Any]]]:
+        """Convert `_session_data`'s sidecar list into `(plan, discard, stamps)`
+        where each `plan` item is `(writer(fh), dst)` — copying untouched
+        sidecars from disk and writing fresh sidecars + transform records from
+        memory when in-memory data diverged (e.g. `set_compensation`)."""
+        from .session_sidecar import LEGACY_EXT, SIDECAR_EXT
+        from .transform_sidecar import (
+            transforms_sidecar_path,
+            transforms_sidecar_payload,
+        )
+        plan: list[tuple[Callable[[Any], None], str]] = []
+        discard: list[str] = []
+        stamps: list[tuple[str, Any]] = []
+        for kind, payload, stem, meta in copies:
+            dst = os.path.join(data_dir, stem)
+            rec_dst = transforms_sidecar_path(dst)
+            if kind == 'copy':
+                src, read = payload, meta
+                plan.append((lambda f, src=src: _copy_file(f, src), dst))
+                rec_src = transforms_sidecar_path(src)
+                if dict(read).get(rec_src) is not None:
+                    plan.append((lambda f, rs=rec_src: _copy_file(f, rs),
+                                 rec_dst))
+                stamps.extend(read)
+            else:
+                sample_obj, is_npz = payload, meta
+                df = sample_obj.data
+                if is_npz:
+                    plan.append((lambda f, df=df: _write_npz(f, df), dst))
+                else:
+                    plan.append((lambda f, df=df: _write_csv_bytes(f, df), dst))
+                trec = transforms_sidecar_payload(
+                    getattr(sample_obj, 'data_transforms', None),
+                    df.columns, len(df))
+                plan.append((lambda f, tr=trec: _write_json(f, tr), rec_dst))
+            discard.append(rec_dst)
+            base, ext = os.path.splitext(dst)
+            discard.append(base + (SIDECAR_EXT if ext.lower() == LEGACY_EXT
+                                   else LEGACY_EXT))
+        return plan, discard, stamps
+
     def save_session(self, path: str) -> dict[str, Any]:
         """Write this document as a NEW OpenFlo session at `path`, which the
         gate editor opens with the same samples, gates and statistics.
 
         A sample loaded from a session's processed-data sidecar gets a copy
         of it (and of its transform record, when it had one) in
-        ``<stem>_data`` beside `path`; any other sample is reopened from its
-        raw FCS with the matrix, QC choice and transforms saved for it.
-        Missing samples are written back as they were read.
+        ``<stem>_data`` beside `path`; if its data changed in memory (e.g.
+        ``set_compensation``), a fresh sidecar and transform record are
+        written from memory instead of copying the stale file. Any other
+        sample is reopened from its raw FCS with the matrix, QC choice and
+        transforms saved for it. Missing samples are written back as they
+        were read.
 
         The copies are taken from disk, so a sidecar or transform record
         that changed since this document read it (a re-save by the
@@ -2110,44 +2232,25 @@ class Document:
         import contextlib
 
         from .session_format import json_safe, report_nonfinite
-        from .session_sidecar import LEGACY_EXT, SIDECAR_EXT
-        from .transform_sidecar import transforms_sidecar_path
         target = os.path.abspath(str(path))
         sess_dir = os.path.dirname(target)
         data_dir = os.path.splitext(target)[0] + '_data'
         data, copies = self._session_data(sess_dir)
-        plan = []                       # (source, destination)
-        discard = []                    # files to remove before moving
-        stamps: list[tuple[str, Any]] = []
-        for src, stem, read in copies:
-            dst = os.path.join(data_dir, stem)
-            plan.append((src, dst))
-            rec_src = transforms_sidecar_path(src)
-            if dict(read).get(rec_src) is not None:
-                plan.append((rec_src, transforms_sidecar_path(dst)))
-            discard.append(transforms_sidecar_path(dst))
-            # The other format's file of the same stem, as the desktop's
-            # _write_sidecar removes it: when the pointer is refused (a
-            # data folder linked out of the session folder) the opener
-            # finds the copy by name, .npz first.
-            base, ext = os.path.splitext(dst)
-            discard.append(base + (SIDECAR_EXT if ext.lower() == LEGACY_EXT
-                                   else LEGACY_EXT))
-            stamps.extend(read)
+        plan, discard, stamps = self._build_sidecar_plan(copies, data_dir)
         # A sample written with no sidecar pointer (loaded from its raw
         # FCS, or offline) is looked for by name in the data folder when
         # reopened: an earlier save's file there would be read as its data.
         # Compared with case folded on every OS: a session written where
         # case is told apart may be reopened where it is not.
         by_name = _by_name_files(data['samples'], data_dir,
-                                 [d for _s, d in plan])
+                                 [d for _w, d in plan])
         discard += by_name
         if ((plan or discard) and os.path.lexists(data_dir)
                 and not os.path.isdir(data_dir)):
             raise DocumentError(
                 f"{os.path.basename(data_dir)} is a file, not a folder; "
                 "save under another name")
-        for t in [target] + [d for _s, d in plan] + discard:
+        for t in [target] + [d for _w, d in plan] + discard:
             if self._is_source(t):
                 raise DocumentError(
                     f"{os.path.basename(t)} is a file this document was "
@@ -2157,7 +2260,7 @@ class Document:
             # folder, not only the by-name ones: the other format's file
             # and the record beside a copy may be another session's too.
             _refuse_others_files(
-                data_dir, discard + [d for _s, d in plan])
+                data_dir, discard + [d for _w, d in plan])
 
         def unchanged() -> None:
             for f, st in stamps:
@@ -2182,8 +2285,8 @@ class Document:
         try:
             if plan:
                 os.makedirs(data_dir, exist_ok=True)
-            for src, dst in plan:
-                stage(dst, lambda f, src=src: _copy_file(f, src))
+            for writer, dst in plan:
+                stage(dst, writer)
             stage(target, lambda f: _write_json(f, data))
             unchanged()                 # nor while it was being copied
             for rec in discard:
@@ -2195,7 +2298,7 @@ class Document:
             self._unstage(staged, data_dir if made_dir else '')
             raise
         return {'path': target, 'samples': len(data['samples']),
-                'sidecars': [d for _s, d in plan
+                'sidecars': [d for _w, d in plan
                              if not d.endswith('.json')]}
 
     @staticmethod

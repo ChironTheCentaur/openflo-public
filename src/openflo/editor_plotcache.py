@@ -44,6 +44,7 @@ import numpy as np
 
 from . import plotcache as _pcm
 from .editor_base import EditorMixin
+from .editor_channels import sample_channel_labels
 from .errors import note
 from .gate_lineage import lineage
 from .ui_logic import resolve_channel
@@ -183,6 +184,7 @@ class _WarmJob:
     hist_native_log: bool       # x on matplotlib's own log axis
     ac: list                    # autoclean gate ids
     ov_have: Any                # autoclean gate -> cached keep mask
+    channel_labels: Any = None  # snapshotted sample $PnS labels
 
 
 def _warm_gate_needs(store, name, ver, gates, sigs, internal):
@@ -261,8 +263,11 @@ def _warm_overrides(job, checkpoint, ov_new):
     for gid in job.ac:
         if gid not in ov:
             checkpoint()
-            ov[gid] = np.asarray(autoclean_keep_mask(job.gates[gid], job.frame),
-                                 dtype=bool)
+            ov[gid] = np.asarray(
+                autoclean_keep_mask(
+                    job.gates[gid], job.frame,
+                    channel_labels=job.channel_labels),
+                dtype=bool)
             ov_new[gid] = ov[gid]
     return ov
 
@@ -569,7 +574,9 @@ class PlotCacheMixin(EditorMixin):
         ac = [gid for gid, g in gates.items() if g.get('kind') == 'autoclean']
         if not ac:
             return None
-        sd = self._samples[name].data if frame is None else frame
+        sample = self._samples[name]
+        sd = sample.data if frame is None else frame
+        labels = sample_channel_labels(self._channel_labels, sample)
         out = {}
         for gid in ac:
             g = gates[gid]
@@ -578,7 +585,9 @@ class PlotCacheMixin(EditorMixin):
             if ent is not None and ent[0] == id(sd) and ent[1] == sig:
                 out[gid] = np.asarray(ent[2].to_numpy(), dtype=bool)
             else:
-                full = np.asarray(autoclean_keep_mask(g, sd), dtype=bool)
+                full = np.asarray(
+                    autoclean_keep_mask(g, sd, channel_labels=labels),
+                    dtype=bool)
                 self._autoclean_cache[(name, gid)] = (id(sd), sig,
                                                pd.Series(full, index=sd.index))
                 out[gid] = full
@@ -1205,7 +1214,8 @@ class PlotCacheMixin(EditorMixin):
             hist_edges_fn=hist_edges_fn,
             hist_scale=self._scale_of(view['x']) if hist else None,
             hist_native_log=bool(hist and self._hist_native_log(view['x'])),
-            ac=ac, ov_have=ov_have)
+            ac=ac, ov_have=ov_have,
+            channel_labels=sample_channel_labels(self._channel_labels, s))
         return {'name': name, 'ver': ver, 'sigs': sigs, 'ukey': ukey,
                 'rkey': rkey, 'hs': hs, 'n': n,
                 'fn': functools.partial(_warm_run, self, job),

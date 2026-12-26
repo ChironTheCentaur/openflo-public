@@ -264,7 +264,8 @@ def offer(monkeypatch):
     monkeypatch.setattr(editor_update, 'ask_update_or_cancel', ask)
     monkeypatch.setattr(editor_update, '_open_url', seen.opened.append)
     monkeypatch.setattr(update, 'run_update',
-                        lambda kind=None: (seen.ran.append(kind), (True, ''))[1])
+                        lambda kind=None, ref=None: (
+                            seen.ran.append(kind), (True, ''))[1])
     return seen
 
 

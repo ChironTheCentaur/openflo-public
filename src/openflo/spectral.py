@@ -282,7 +282,7 @@ def _af_bias_bound(un, auto, bright_pct):
 
 def _choose_spectrum(arr, un, auto, bright_pct, method, bead, rng):
     """``(spectrum, diagnostics)`` for one control under `method`."""
-    old = _total_spectrum(arr, auto, bright_pct)
+    old = _total_spectrum(arr, None if bead else auto, bright_pct)
     diag = {'method': 'total', 'reason': '', 'agreement': None,
             'primary_index': int(np.argmax(old)) if old.size else None,
             'separation_index': None, 'n_positives': None,
@@ -406,7 +406,9 @@ def build_reference_spectra(single_stains: Mapping[str, ArrayLike],
                       AF) or the dye's separation index is below 20 (it
                       sits inside the AF band), when 'matched' is used.
     `beads`         : True, or the names of the controls that are beads:
-                      those always use 'total' (no cellular AF to match).
+                      those always use 'total' without subtracting the
+                      cellular ``unstained`` autofluorescence (which is still
+                      kept as the ``'Autofluorescence'`` endmember).
     `detectors`     : optional detector names, to label diagnostics.
     `diagnostics`   : optional list; one dict per single stain is appended
                       (``fluor, method, reason, primary_detector,
@@ -547,11 +549,12 @@ def measured_signal(sample, detectors) -> np.ndarray:
     cc = list(getattr(sample, 'comp_channels', None) or [])
     hit = [d for d in detectors if d in cc]
     if cm is not None and hit:
+        from .compensation_math import matmul_known
         comp = np.column_stack([
             cols[c] if c in cols else np.asarray(linear_values(sample, c),
                                                  dtype=float)
             for c in cc])
-        measured = comp @ np.asarray(cm, dtype=float)
+        measured = matmul_known(comp, np.asarray(cm, dtype=float))
         for d in hit:
             cols[d] = measured[:, cc.index(d)]
     return np.column_stack([cols[d] for d in detectors])

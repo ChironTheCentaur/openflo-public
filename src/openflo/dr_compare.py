@@ -115,9 +115,11 @@ def _embed_one(method: str, X: np.ndarray, seed: int, **kw) -> np.ndarray:
     if method == "trimap":
         import trimap
 
-        # TriMap has no random_state arg; it is deterministic given inputs.
+        from .seeds import scoped_numpy_seed
+
+        # TriMap takes no random_state arg and draws from NumPy/Numba global RNG.
         reducer = trimap.TRIMAP(n_dims=2, **kw)
-        with numba_threads.parallel_kernels():
+        with scoped_numpy_seed(seed), numba_threads.parallel_kernels():
             return np.asarray(reducer.fit_transform(X), dtype=float)
 
     if method == "pacmap":

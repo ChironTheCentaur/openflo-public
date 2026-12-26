@@ -612,8 +612,9 @@ def marker_expression(samples_a: Iterable[Any],
             name = getattr(s, 'name', None) or f'#{i + 1}'
             rec = getattr(s, 'data_transforms', None) or {}
             df = s.data
-            if label_col is not None and label_col in df.columns:
-                df = df[df[label_col] == label_value]
+            if label_col is not None:
+                df = (df[df[label_col] == label_value]
+                      if label_col in df.columns else df.iloc[:0])
             for ch in channels:
                 value = float('nan')
                 if ch in df.columns and len(df):

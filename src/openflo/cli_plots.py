@@ -111,8 +111,8 @@ def save_group_pair_scatters(samples, label, out_dir, pairs=None,
     pairs = pairs or DEFAULT_SCATTER_PAIRS
     os.makedirs(out_dir, exist_ok=True)
     token = output_name(label)
-    from .flow_sample import categorical_cmap
-    base_cmap = categorical_cmap('auto', len(samples))
+    from .flow_sample import categorical_cmap, default_palette
+    base_cmap = categorical_cmap(default_palette(), len(samples))
 
     for xlabel, ylabel in pairs:
         resolved = []

@@ -1942,7 +1942,8 @@ class PlotMixin(EditorMixin):
                     continue
                 self.ax.scatter(df[x].values, df[y].values,
                                 c=self._color_for(name),
-                                s=2, alpha=0.35, linewidths=0, label=name)
+                                s=2, alpha=0.35, linewidths=0,
+                                rasterized=True, label=name)
             if len(samples) > 1:
                 self._apply_legend(fontsize=8, markerscale=4,
                                    framealpha=0.85)
@@ -1975,8 +1976,15 @@ class PlotMixin(EditorMixin):
                     # would get neighbouring shades and look alike.
                     self._plot_label_scatter(xs, ys, cs, cch, samples)
                     return
+                finite = cs[np.isfinite(cs)]
+                clim = {}
+                if finite.size >= 2:
+                    lo, hi = np.percentile(finite, [0.5, 99.5])
+                    if hi > lo:
+                        clim = {'vmin': float(lo), 'vmax': float(hi)}
                 sc = self.ax.scatter(xs, ys, c=cs, cmap='viridis',
-                                     s=2, alpha=0.55, linewidths=0)
+                                     s=2, alpha=0.55, linewidths=0,
+                                     rasterized=True, **clim)
                 # Suppress the colorbar when rendering small-multiple panels
                 # for the figure exporter — it steals axes space and clutters
                 # a grid. The live plot (flag unset) keeps it.
@@ -2005,6 +2013,28 @@ class PlotMixin(EditorMixin):
         kind = np.asarray(values).dtype.kind
         return kind not in 'fiuc'
 
+    @staticmethod
+    def _resolve_label_color(col, v, idx, g, sentinel, phases, safe):
+        """Return display color for one distinct value of a label column."""
+        from .cluster_labels import GATE_PALETTE, NOISE_CLUSTER_COLOR
+        from .group_palettes import safe_gate_color
+        if v == sentinel:
+            return NOISE_CLUSTER_COLOR
+        is_phase = (col == 'cell_cycle' and v in phases)
+        if is_phase:
+            colour = phases[v]
+        elif isinstance(v, (int, float)) and float(v).is_integer():
+            # By id, as the importer colours a cluster population (a
+            # cluster column read back from a CSV may be float).
+            colour = GATE_PALETTE[int(v) % len(GATE_PALETTE)]
+        else:
+            colour = GATE_PALETTE[idx % len(GATE_PALETTE)]
+        if g is not None and g.get('color'):
+            colour = g['color']
+        if safe and not is_phase:
+            colour = safe_gate_color(colour) or colour
+        return colour
+
     def _label_colours(self, col, values, samples):
         """``[(value, colour, name)]`` for the distinct `values` of label
         column `col`, the unassigned sentinel last. Each value takes the
@@ -2013,7 +2043,9 @@ class PlotMixin(EditorMixin):
         otherwise the same colour the importer would give it (GATE_PALETTE by
         cluster id, the phase colours for a cell-cycle phase), and the
         noise / unclassified bucket is grey."""
-        from .cluster_labels import GATE_PALETTE, NOISE_CLUSTER_COLOR
+        from .theme import gate_look
+        safe = (gate_look()[0]
+                and not getattr(self, '_panel_keep_gate_look', False))
         sentinel = getattr(self, 'LABEL_COLUMNS', {}).get(col, (col, -1))[1]
         try:
             uniq = sorted(set(np.asarray(values).tolist()))
@@ -2034,18 +2066,8 @@ class PlotMixin(EditorMixin):
         out = []
         for i, v in enumerate(uniq):
             g = pops.get(v)
-            if v == sentinel:
-                colour = NOISE_CLUSTER_COLOR
-            elif col == 'cell_cycle' and v in phases:
-                colour = phases[v]
-            elif isinstance(v, (int, float)) and float(v).is_integer():
-                # By id, as the importer colours a cluster population (a
-                # cluster column read back from a CSV may be float).
-                colour = GATE_PALETTE[int(v) % len(GATE_PALETTE)]
-            else:
-                colour = GATE_PALETTE[i % len(GATE_PALETTE)]
-            if g is not None and g.get('color'):
-                colour = g['color']
+            colour = self._resolve_label_color(
+                col, v, i, g, sentinel, phases, safe)
             if g is not None and g.get('name'):
                 label = str(g['name'])
             elif col == 'cluster' and samples:
@@ -2066,7 +2088,7 @@ class PlotMixin(EditorMixin):
             if not sel.any():
                 continue
             self.ax.scatter(xs[sel], ys[sel], c=colour, s=2, alpha=0.55,
-                            linewidths=0, label=label)
+                            linewidths=0, rasterized=True, label=label)
         if len(cats) <= 20:
             self._apply_legend(fontsize=7, markerscale=4, framealpha=0.85)
 

@@ -277,10 +277,12 @@ class FlowExperiment:
             b_v = (summary[summary.condition==label_b]
                           .set_index('cluster')['mean_pct']
                           .reindex(clusters, fill_value=0))
+            from .flow_sample import categorical_cmap, default_palette
+            bar_cmap = categorical_cmap(default_palette(), 2)
             x, w = np.arange(len(clusters)), 0.35
             _, ax = plt.subplots(figsize=(max(8, len(clusters)*0.5), 5))
-            ax.bar(x-w/2, a_v, w, label=label_a, color='steelblue', alpha=0.8)
-            ax.bar(x+w/2, b_v, w, label=label_b, color='coral',     alpha=0.8)
+            ax.bar(x-w/2, a_v, w, label=label_a, color=bar_cmap(0.0), alpha=0.8)
+            ax.bar(x+w/2, b_v, w, label=label_b, color=bar_cmap(1.0), alpha=0.8)
             ax.set_xticks(x)
             ax.set_xticklabels([cluster_label(c) for c in clusters], rotation=45,
                                ha='right')

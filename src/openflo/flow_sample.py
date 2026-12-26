@@ -41,6 +41,7 @@ from .channel_transforms import (
     is_unknown_spec,
     linear_values,
     to_linear,
+    transform_params,
     transform_spec,
     transform_values,
 )
@@ -75,7 +76,9 @@ from .fcs_quirks import (
     read_lmd_first,
     unread_values_problem,
 )
-from .fcs_range_fill import RangeFillingFlowData as _RangeFillingFlowData
+from .fcs_range_fill import (
+    RangeFillingFlowData as _RangeFillingFlowData,  # noqa: F401  # pyright: ignore[reportUnusedImport]
+)
 from .flowsom import igraph_seeded
 from .flowsom import som_assign as _som_assign
 from .flowsom import som_metacluster as _som_metacluster
@@ -108,7 +111,7 @@ from .scales import (
     LOGICLE_T,
     LOGICLE_W,
 )
-from .seeds import signed32_seed
+from .seeds import scoped_numpy_seed, signed32_seed
 from .som_kernel import FLOWSOM_DEFAULT_METACLUSTERS
 from .transform_sidecar import (
     discard_transforms_sidecar,
@@ -153,6 +156,11 @@ def categorical_cmap(name, n_groups):
     if key in ('okabe_ito', 'classic'):
         return ListedColormap(n_group_colors(n, key), name=key)
     return matplotlib.colormaps[str(name)]
+
+
+def default_palette() -> str:
+    """Return the process-wide default categorical colour palette name."""
+    return _DEFAULT_CATEGORICAL_PALETTE
 
 
 def set_default_palette(name: str) -> None:
@@ -562,16 +570,9 @@ class FlowSample:
         a file holding several). A file without a required $PnR is read
         again with the range its $PnB allows, as FlowJo reads it, and what
         was filled is added to `filled`."""
-        try:
-            return read_fcs_tolerant(path, _fcs_read.FlowData, quirks,
-                                     set_number)
-        except KeyError as e:
-            if not re.fullmatch(r"p\d+r", str(e).strip("'\"").lower()):
-                raise
-            quirks.clear()
-            return read_fcs_tolerant(
-                path, functools.partial(_RangeFillingFlowData,
-                                        filled=filled), quirks, set_number)
+        from .fcs_range_fill import read_fcs_with_range_fill
+        return read_fcs_with_range_fill(path, quirks, filled=filled,
+                                        set_number=set_number)
 
     def _set_lmd_copy(self, which: str | None) -> None:
         """Record that the values are the .lmd copy ``which``
@@ -607,7 +608,7 @@ class FlowSample:
         named = []
         for i in range(1, fcs.channel_count + 1):
             ch    = fcs.channels.get(i) or {}
-            name  = str(ch.get('pnn') or ch.get('PnN') or f'Ch{i}')
+            name  = str(ch.get('pnn') or ch.get('PnN') or '').strip() or f'Ch{i}'
             label = (ch.get('pns') or ch.get('PnS') or '').strip()
             # Two detectors with one name loaded as two same-named columns,
             # and the second could not be reached by name: the transform
@@ -703,6 +704,28 @@ class FlowSample:
                     ranges[name] = rng / gain
         return plan, decoding, ranges
 
+    @staticmethod
+    def decode_fcs_events(
+            fcs: Any, events: np.ndarray, channel_names: Sequence[str],
+    ) -> tuple[np.ndarray, dict[str, str], dict[str, float]]:
+        """Decode stored integer FCS channel values to linear intensities using
+        ``$PnE`` and ``$PnG`` (FCS 3.1 sections 3.3.29 / 3.3.31).
+
+        Returns ``(decoded_events, decoding_notes, linear_ranges)``. When no
+        channel requires decoding, ``events`` is returned unchanged without
+        copying.
+        """
+        plan, decoding, ranges = FlowSample._decoding_plan(fcs, channel_names)
+        if not plan:
+            return events, decoding, ranges
+        out = np.array(events, dtype=np.float64)
+        for idx, decades, log0, rng, gain in plan:
+            if decades > 0:
+                out[:, idx] = log0 * 10.0 ** (decades * out[:, idx] / rng)
+            else:
+                out[:, idx] = out[:, idx] / gain
+        return out, decoding, ranges
+
     def _decode_stored_values(self, fcs: Any,
                               events: np.ndarray) -> np.ndarray:
         """`events` as intensities. An integer FCS stores a log-amplified
@@ -716,17 +739,12 @@ class FlowSample:
         float data, and a float file's $PnG describes acquisition, not how
         its values are stored, so it is left alone (and said so). Time is
         never rescaled. A file needing nothing keeps the zero-copy view."""
-        plan, decoding, ranges = self._decoding_plan(fcs, self.channel_names)
-        if not plan:
-            return events
+        out, decoding, ranges = self.decode_fcs_events(
+            fcs, events, self.channel_names)
+        if not decoding:
+            return out
         self.fcs_decoding.update(decoding)
         self.linear_ranges.update(ranges)
-        out = np.array(events, dtype=np.float64)
-        for idx, decades, log0, rng, gain in plan:
-            if decades > 0:
-                out[:, idx] = log0 * 10.0 ** (decades * out[:, idx] / rng)
-            else:
-                out[:, idx] = out[:, idx] / gain
         log.warning("  [%s] stored values converted to intensities: %s",
                     self.name, ", ".join(f"{c} ({d})"
                                          for c, d in self.fcs_decoding.items()))
@@ -1067,7 +1085,7 @@ class FlowSample:
         for c in involved:
             spec = recs.get(c)
             v = comp[:, pos[c]]
-            data[c] = (transform_values(v, **spec)
+            data[c] = (transform_values(v, **transform_params(spec))
                        if spec and spec.get('method', 'linear') != 'linear'
                        else v)
         after = np.isfinite(data[involved].to_numpy(dtype=float))
@@ -1101,6 +1119,17 @@ class FlowSample:
         return {ch: spec for ch, spec in
                 (getattr(self, 'data_transforms', None) or {}).items()
                 if spec and spec.get('method', 'linear') != 'linear'}
+
+    @staticmethod
+    def _compensate_values(values: ArrayLike, inv: np.ndarray) -> np.ndarray:
+        """Apply ``inv`` to ``values``, using ``_matmul_known`` if any value is
+        non-finite so a NaN in one detector does not blank unrelated channels."""
+        from . import gpu_accel
+        arr = np.asarray(values)
+        if np.isfinite(arr).all():
+            return gpu_accel.compensate(arr, inv)
+        with gpu_accel.cpu_blas_lock():
+            return _matmul_known(arr, inv)
 
     def _apply_comp(self, matrix: ArrayLike, channels: Iterable[str],
                     source: str = 'manual') -> None:
@@ -1169,7 +1198,8 @@ class FlowSample:
                     "data, so the earlier compensation cannot be undone.")
             prev_m = np.asarray(self.comp_matrix, dtype=float)
             with gpu_accel.cpu_blas_lock():
-                undone = np.asarray(self.data[prev].values, dtype=float) @ prev_m
+                undone = _matmul_known(
+                    np.asarray(self.data[prev].values, dtype=float), prev_m)
             self.data[prev] = undone
             log.info("  [%s] replacing the compensation applied earlier (%s).",
                      self.name, getattr(self, 'compensation_source', None)
@@ -1179,7 +1209,8 @@ class FlowSample:
         # `values @ arg`.) The historical `inv.T` here silently left asymmetric
         # spillover uncorrected AND corrupted clean channels — i.e. every real
         # compensated dataset. See test_compensation_recovers_true_signal.
-        self.data[avail] = gpu_accel.compensate(self.data[avail].values, inv)
+        self.data[avail] = self._compensate_values(
+            np.asarray(self.data[avail].values), inv)
         # Persist the matrix that was ACTUALLY applied (post-channel-
         # intersection, so it matches the channels in self.data) so the
         # GUI / CLI workspace export can round-trip it.
@@ -1471,13 +1502,13 @@ class FlowSample:
             return ((xs >= float(gate['x0'])) & (xs < float(gate['x1'])) &
                     (ys >= float(gate['y0'])) & (ys < float(gate['y1'])))
 
-        if kind == 'polygon':
-            xs = _col(gate['x_channel'], np.float32)
-            ys = _col(gate['y_channel'], np.float32)
+        if kind == 'polygon' and not gate.get('edge_axes'):
+            xs = _col(gate['x_channel'], np.float64)
+            ys = _col(gate['y_channel'], np.float64)
             if xs is None or ys is None:
                 return _no_channel()
             # gate_record_problem has checked the vertices are n x 2, n >= 3.
-            verts = np.asarray(gate['vertices'], dtype=np.float32)
+            verts = np.asarray(gate['vertices'], dtype=np.float64)
             pts = np.column_stack([xs, ys])
             result = _points_in_polygon(verts, pts)
             del pts, xs, ys     # release the temps before the next gate
@@ -1488,8 +1519,10 @@ class FlowSample:
         # active rows, rather than silently passing everything through.
         sub = self.data.iloc[active_idx] if n_act else self.data.iloc[:0]
         try:
-            return np.asarray(gate_to_mask(gate, sub, gates_by_id),
-                              dtype=bool)
+            return np.asarray(
+                gate_to_mask(gate, sub, gates_by_id,
+                             channel_labels=self.channel_labels),
+                dtype=bool)
         except Exception as exc:                       # noqa: BLE001 - a gate that errors fails closed (admits nothing) with a logged warning, never all-True
             # A gate that ERRORS out must NOT silently pass every event through
             # (all-True) — that inflates the population with a superset and reads
@@ -1842,7 +1875,7 @@ class FlowSample:
             log.warning("  [!] TriMap not installed — pip install openflo[embed]")
             return self
         log.info(f"  TriMap: {sub_mask.sum():,} events × {len(avail)} channels …")
-        with numba_threads.parallel_kernels():
+        with numba_threads.parallel_kernels(), scoped_numpy_seed(random_state):
             emb = trimap.TRIMAP(**trimap_kwargs).fit_transform(X[sub_mask])
         self.trimap_coords = self._store_embedding(emb, sub_mask, 'TRIMAP')
         log.info("  TriMap complete [CPU].")
@@ -1946,6 +1979,38 @@ class FlowSample:
         spec = (getattr(self, 'data_transforms', None) or {}).get(channel)
         return intensity_ticker(spec, 'stored') if spec else None
 
+    def _plot_clusters(self, ax: Axes, xv: np.ndarray, yv: np.ndarray,
+                       cvals: np.ndarray, s: float, alpha: float) -> None:
+        """Render discrete cluster scatter with grey noise and palette legend."""
+        import matplotlib.patches as mpatches
+
+        from .cluster_labels import NOISE_CLUSTER_COLOR
+        uniq = sorted(v for v in set(cvals.tolist()) if v == v and v >= 0)
+        has_noise = bool((cvals < 0).any())
+        n_groups = max(1, len(uniq))
+        palette_name = (getattr(self, '_palette_name', None)
+                        or _DEFAULT_CATEGORICAL_PALETTE)
+        cmap = categorical_cmap(palette_name, n_groups)
+        handles = []
+        if has_noise:
+            nm = cvals < 0
+            ax.scatter(xv[nm], yv[nm], color=NOISE_CLUSTER_COLOR, s=s,
+                       alpha=alpha, linewidths=0, rasterized=True)
+        for i, cid in enumerate(uniq):
+            sel = cvals == cid
+            col_c = cmap((i / max(n_groups - 1, 1)) if n_groups > 1 else 0.0)
+            ax.scatter(xv[sel], yv[sel], color=col_c, s=s, alpha=alpha,
+                       linewidths=0, rasterized=True)
+            if len(handles) < 20:
+                handles.append(mpatches.Patch(color=col_c,
+                                              label=f'Cluster {int(cid)}'))
+        if has_noise and len(handles) < 20:
+            handles.append(mpatches.Patch(color=NOISE_CLUSTER_COLOR,
+                                          label='Unclassified'))
+        if handles:
+            ax.legend(handles=handles, title='Cluster', loc='best',
+                      fontsize=8, framealpha=0.8)
+
     def plot(self, x: str, y: str, color_by: str = 'density',
              sample_n: int | None = 50_000, ax: Axes | None = None,
              title: str | None = None, s: float = 1.0,
@@ -1966,9 +2031,8 @@ class FlowSample:
         yv = np.asarray(df[ych].values)
 
         if color_by == 'cluster' and 'cluster' in df.columns:
-            sc = ax.scatter(xv, yv, c=np.asarray(df['cluster'].values),
-                            cmap='tab20', s=s, alpha=alpha, linewidths=0)
-            plt.colorbar(sc, ax=ax, label='Cluster')
+            self._plot_clusters(ax, xv, yv, np.asarray(df['cluster'].values),
+                                s, alpha)
         elif color_by == 'density':
             # FlowJo-style O(n) histogram density: bin events into a
             # 256x256 grid, smooth the bin counts, look up each event's
@@ -2458,8 +2522,8 @@ class FlowSample:
         Hoechst / DRAQ5 / …) when `dna_channel` is None; a label is
         accepted too. Doublet exclusion matters here (a G1 doublet lands at
         the G2/M position), so when a `-W`/`-H` partner exists (or
-        `singlet_channel` is given) we pre-gate singlets on the DNA-A vs
-        width ratio before modelling.
+        `singlet_channel` is given) we pre-gate singlets on pulse width `W`
+        (or `A/H` for height channels) before modeling.
 
         Writes a categorical ``cell_cycle`` column (G1 / S / G2M / sub-G1 /
         >G2M / NA) and stores the model in ``self.cell_cycle_result``.
@@ -2506,30 +2570,41 @@ class FlowSample:
             log.warning("  [cell-cycle] no DNA channel found — skipped.")
             return None
 
-        # DNA content is modelled on the LINEAR scale (G2 = 2 x G1, the
-        # A/W singlet ratio). On the editor's logicle values G2/G1 measured
-        # 1.07-1.11 for any G1 from 5,000 to 100,000, outside the 1.7-2.3
-        # window analyze_dna searches, so every G2/M cell was called S.
+        # DNA content is modeled on the LINEAR scale (G2 = 2 x G1, with
+        # singlets gated by pulse width W or area/height ratio A/H). On the
+        # editor's logicle values G2/G1 measured 1.07-1.11 for any G1 from
+        # 5,000 to 100,000, outside the 1.7-2.3 window analyze_dna searches,
+        # so every G2/M cell was called S.
         vals = linear_values(self, col)
         singlet = np.ones(len(self.data), dtype=bool)
         wcol = singlet_channel or self._dna_width_partner(col)
         if wcol and wcol in self.data.columns:
             w = linear_values(self, wcol)
-            with np.errstate(divide='ignore', invalid='ignore'):
-                ratio = np.where(w > 0, vals / w, np.nan)
-            good  = np.isfinite(ratio)
-            if good.any():
-                med = float(np.nanmedian(ratio[good]))
-                lo, hi = med * (1 - singlet_tol), med * (1 + singlet_tol)
-                singlet = good & (ratio >= lo) & (ratio <= hi)
+            wu = str(wcol).upper()
+            is_width = bool(re.search(r'(?:[-_ ]W(?:\s*\(\d+\))?$|WIDTH)', wu))
+            if is_width:
+                # Pulse width W stays constant across G1, S and G2/M singlets
+                # while G1-G1 doublets double W; dividing A/W would instead
+                # keep doublets (2A/2W = A/W) and reject G2/M singlets (2A/W).
+                metric = np.where(w > 0, w, np.nan)
             else:
-                # Same trap as filter_doublets: a median of 0.0 gives the
-                # window [0, 0], so NO event is a singlet and every cell is
-                # scored 'NA' — the cell-cycle result silently becomes empty.
-                # Without a usable width ratio there is no singlet
+                # Pulse height H scales with DNA content for singlets (A/H
+                # constant across G1, S, G2/M) while G1-G1 doublets double A/H.
+                with np.errstate(divide='ignore', invalid='ignore'):
+                    metric = np.where(w > 0, vals / w, np.nan)
+            good = np.isfinite(metric)
+            med = float(np.nanmedian(metric[good])) if good.any() else float('nan')
+            if good.any() and med > 0:
+                lo, hi = med * (1 - singlet_tol), med * (1 + singlet_tol)
+                singlet = good & (metric >= lo) & (metric <= hi)
+            else:
+                # Same trap as filter_doublets: a median <= 0 gives an empty
+                # or inverted window, so NO event is a singlet and every cell
+                # is scored 'NA' — the cell-cycle result silently becomes
+                # empty. Without a usable positive metric there is no singlet
                 # discrimination to apply, so keep every event and say so.
                 log.warning(
-                    "  [CellCycle] No usable %s/%s ratio — singlet "
+                    "  [CellCycle] No usable %s/%s singlet metric — singlet "
                     "discrimination skipped; all events scored.", col, wcol)
 
         model  = analyze_dna(vals[singlet], k=k)

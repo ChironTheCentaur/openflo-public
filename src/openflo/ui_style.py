@@ -107,6 +107,7 @@ def apply_sleek(style, mode, pal, font, bold):
     style.configure('TFrame', background=BG)
     style.configure('TPanedwindow', background=BG)
     style.configure('TLabel', background=BG, foreground=FG)
+    style.map('TLabel', foreground=[('disabled', MUTED)])
     style.configure('TLabelframe', background=BG, bordercolor=BORDER)
     style.configure('TLabelframe.Label', background=BG, foreground=MUTED,
                     font=bold)
@@ -124,11 +125,30 @@ def apply_sleek(style, mode, pal, font, bold):
     style.configure('Side.TButton', padding=(8, 5), justify='center')
     # A cool accent hairline appears on hover/focus (the sleek signature).
     style.map('TButton',
-              background=[('active', ACTIVE), ('pressed', ACTIVE)],
-              foreground=[('active', FG)],
-              bordercolor=[('active', ACC), ('focus', ACC)],
-              lightcolor=[('active', ACTIVE)],
-              darkcolor=[('active', ACTIVE)])
+              background=[('disabled', BG), ('pressed', ACTIVE),
+                          ('active', ACTIVE)],
+              foreground=[('disabled', MUTED), ('active', FG)],
+              bordercolor=[('disabled', BORDER), ('active', ACC),
+                           ('focus', ACC)],
+              lightcolor=[('disabled', BORDER), ('active', ACTIVE)],
+              darkcolor=[('disabled', BORDER), ('active', ACTIVE)])
+    # Toolbar / gating-tool toggle buttons: without an explicit map, clam's
+    # built-in Toolbutton flashes near-white (#eeebe7) on hover in dark themes.
+    style.configure('Toolbutton', padding=(8, 5),
+                    background=BG, foreground=FG,
+                    bordercolor=BORDER, lightcolor=BORDER,
+                    darkcolor=BORDER, relief='flat', focuscolor=BORDER)
+    style.map('Toolbutton',
+              background=[('disabled', BG), ('selected', ACC),
+                          ('pressed', ACTIVE), ('active', ACTIVE)],
+              foreground=[('disabled', MUTED), ('selected', ACCFG),
+                          ('pressed', FG), ('active', FG)],
+              bordercolor=[('disabled', BORDER), ('selected', ACC),
+                           ('active', ACC), ('focus', ACC)],
+              lightcolor=[('disabled', BORDER), ('selected', ACC),
+                          ('active', ACTIVE)],
+              darkcolor=[('disabled', BORDER), ('selected', ACC),
+                         ('active', ACTIVE)])
     # Check/radio indicators: flat (no 3-D bevel ring), panel fill + accent when
     # selected — then swapped for the PIL-drawn shapes below.
     for _ind in ('TCheckbutton', 'TRadiobutton'):
@@ -138,20 +158,62 @@ def apply_sleek(style, mode, pal, font, bold):
                         lightcolor=PANEL, darkcolor=PANEL)
         style.map(_ind,
                   background=[('active', BG)],
-                  indicatorcolor=[('selected', ACC), ('pressed', ACC)],
+                  foreground=[('disabled', MUTED)],
+                  indicatorcolor=[('disabled', BG), ('selected', ACC),
+                                  ('pressed', ACC)],
                   bordercolor=[('', PANEL)],
                   lightcolor=[('', PANEL)], darkcolor=[('', PANEL)])
     install_flat_indicators(style, mode, pal)
     style.configure('TMenubutton', padding=(10, 6),
-                    background=PANEL, foreground=FG)
+                    background=PANEL, foreground=FG,
+                    bordercolor=BORDER, lightcolor=BORDER,
+                    darkcolor=BORDER, arrowcolor=MUTED, relief='flat')
+    style.map('TMenubutton',
+              background=[('disabled', BG), ('pressed', ACTIVE),
+                          ('active', ACTIVE)],
+              foreground=[('disabled', MUTED), ('pressed', FG),
+                          ('active', FG)],
+              bordercolor=[('disabled', BORDER), ('active', ACC),
+                           ('focus', ACC)],
+              lightcolor=[('disabled', BORDER), ('active', ACTIVE)],
+              darkcolor=[('disabled', BORDER), ('active', ACTIVE)],
+              arrowcolor=[('disabled', BORDER), ('active', FG)])
     # The tray's Add / Remove dropdowns match its Side.TButton buttons.
     style.configure('Side.TMenubutton', padding=(8, 5))
     style.configure('TEntry', padding=5, fieldbackground=PANEL,
                     foreground=FG, insertcolor=FG, bordercolor=BORDER)
+    style.map('TEntry',
+              fieldbackground=[('disabled', BG)],
+              foreground=[('disabled', MUTED)],
+              bordercolor=[('focus', ACC)])
     style.configure('TCombobox', padding=5, fieldbackground=PANEL,
-                    foreground=FG, bordercolor=BORDER, arrowcolor=MUTED)
-    style.map('TCombobox', fieldbackground=[('readonly', PANEL)],
-              foreground=[('readonly', FG)])
+                    background=PANEL, foreground=FG, bordercolor=BORDER,
+                    lightcolor=BORDER, darkcolor=BORDER, arrowcolor=MUTED)
+    style.map('TCombobox',
+              fieldbackground=[('disabled', BG), ('readonly', PANEL)],
+              background=[('disabled', BG), ('pressed', ACTIVE),
+                          ('active', ACTIVE)],
+              foreground=[('disabled', MUTED), ('readonly', FG)],
+              arrowcolor=[('disabled', BORDER), ('active', FG)],
+              bordercolor=[('focus', ACC)])
+    style.configure('TSpinbox', padding=5, fieldbackground=PANEL,
+                    background=PANEL, foreground=FG, insertcolor=FG,
+                    bordercolor=BORDER, lightcolor=BORDER, darkcolor=BORDER,
+                    arrowcolor=MUTED)
+    style.map('TSpinbox',
+              fieldbackground=[('disabled', BG), ('readonly', PANEL)],
+              background=[('disabled', BG), ('pressed', ACTIVE),
+                          ('active', ACTIVE)],
+              foreground=[('disabled', MUTED), ('readonly', FG)],
+              arrowcolor=[('disabled', BORDER), ('active', FG)],
+              bordercolor=[('focus', ACC)])
+    for _sc in ('TScale', 'Horizontal.TScale', 'Vertical.TScale'):
+        style.configure(_sc, background=THUMB, troughcolor=TROUGH,
+                        bordercolor=BORDER, lightcolor=BORDER,
+                        darkcolor=BORDER, gripcount=0)
+        style.map(_sc,
+                  background=[('disabled', BORDER), ('pressed', ACC),
+                              ('active', ACC)])
     style.configure('TNotebook', background=BG, bordercolor=BORDER)
     style.configure('TNotebook.Tab', padding=(16, 8),
                     background=BG, foreground=MUTED)
@@ -174,7 +236,7 @@ def apply_sleek(style, mode, pal, font, bold):
         style.configure(_sb, background=THUMB, troughcolor=TROUGH,
                         bordercolor=TROUGH, lightcolor=TROUGH,
                         darkcolor=TROUGH, arrowcolor=MUTED, relief='flat')
-        style.map(_sb, background=[('active', BORDER)])
+        style.map(_sb, background=[('pressed', ACC), ('active', MUTED)])
     style.configure('TProgressbar', background=ACC, troughcolor=TROUGH,
                     bordercolor=BORDER, lightcolor=BORDER, darkcolor=BORDER)
 

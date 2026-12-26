@@ -90,20 +90,35 @@ WSP_BOOLEAN_OPS = {v: k for k, v in WSP_BOOLEAN_TAGS.items()}
 
 # Gate kinds with no FlowJo geometry: left out of a .wsp export.
 WSP_NO_GEOMETRY = ('cluster', 'category', 'autoclean', 'group')
+# Pass-through folders that never filter events: children under one can be
+# re-parented up to the nearest kept ancestor without changing event counts.
+# All other skipped kinds (cluster, category, autoclean, unexportable boolean)
+# filter events, so re-parenting their children would inflate FlowJo counts.
+WSP_PASSTHROUGH = ('group',)
 
 
 def wsp_unexportable(gates_by_id):
     """Ids of the gates a FlowJo .wsp cannot carry: the kinds with no
-    geometry (WSP_NO_GEOMETRY), and the boolean gates FlowJo cannot express
-    -- a NOT over more than one operand (FlowJo's NotNode takes one), an
-    unknown operation, or an operand that is missing or itself left out."""
+    geometry (WSP_NO_GEOMETRY), descendants of skipped *filtering* gates
+    (anything skipped except pass-through ``group`` folders), and the boolean
+    gates FlowJo cannot express -- a NOT over more than one operand (FlowJo's
+    NotNode takes one), an unknown operation, or an operand that is missing
+    or itself left out."""
+    from .gate_lineage import ancestors
     out = {gid for gid, g in gates_by_id.items()
            if g.get('kind') in WSP_NO_GEOMETRY}
     changed = True
     while changed:
         changed = False
         for gid, g in gates_by_id.items():
-            if gid in out or g.get('kind') != 'boolean':
+            if gid in out:
+                continue
+            if any(a in out and gates_by_id[a].get('kind') not in WSP_PASSTHROUGH
+                   for a in ancestors(gates_by_id, gid)):
+                out.add(gid)
+                changed = True
+                continue
+            if g.get('kind') != 'boolean':
                 continue
             op = str(g.get('op', 'and')).lower()
             ops = g.get('operands') or []

@@ -503,8 +503,8 @@ def test_autoclean_mask_cache_correct_and_hits():
         # Count recomputes by spying on the autoclean function.
         calls = {'n': 0}
         orig = P.autoclean_keep_mask
-        P.autoclean_keep_mask = lambda g, df: (calls.__setitem__('n', calls['n'] + 1)
-                                               or orig(g, df))
+        P.autoclean_keep_mask = lambda g, df, *a, **k: (
+            calls.__setitem__('n', calls['n'] + 1) or orig(g, df, *a, **k))
         try:
             ed._get_df('a', 'FSC-A', 'SSC-A')       # same sig → cache hit
             assert calls['n'] == 0

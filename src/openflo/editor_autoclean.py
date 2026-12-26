@@ -10,6 +10,8 @@ from tkinter import ttk
 import numpy as np
 
 from .editor_base import EditorMixin
+from .editor_channels import sample_channel_labels
+from .tool_window import scrolled_body
 
 # Hover help for the Auto-clean parameters dialog, by (method key, parameter).
 _AUTOCLEAN_PARAM_TIPS = {
@@ -302,13 +304,24 @@ class AutoCleanMixin(EditorMixin):
         dlg = tk.Toplevel(self)
         dlg.title("Auto-clean parameters")
         dlg.transient(self)  # type: ignore[arg-type]
-        dlg.resizable(False, False)
         ttk.Label(
             dlg, padding=(12, 10, 12, 4), justify='left',
             text=("Tune the cleaning recipe. Values recompute per sample "
-                  "(no fixed coordinates).")).pack(anchor='w')
-        body = ttk.Frame(dlg, padding=(12, 0))
-        body.pack(fill='both', expand=True)
+                  "(no fixed coordinates).")).pack(side='top', anchor='w')
+
+        btns = ttk.Frame(dlg, padding=(12, 6, 12, 12))
+        btns.pack(side='bottom', fill='x')
+        ttk.Button(btns, text="Cancel", command=dlg.destroy).pack(side='right')
+        b_apply = ttk.Button(btns, text="Apply", default='active')
+        b_apply.pack(side='right', padx=(0, 6))
+        self._tip(b_apply, "Save these settings into the gate and work out "
+                  "again which events it removes. One undo step.")
+
+        err = tk.StringVar(value='')
+        ttk.Label(dlg, textvariable=err, style='Error.TLabel',
+                  padding=(12, 0)).pack(side='bottom', anchor='w')
+
+        body = scrolled_body(dlg, padding=(12, 0, 12, 0))
 
         int_keys = {'n_bins'}
         # Parsed as text, not numbers ('channels' / 'scale': the mass
@@ -366,10 +379,6 @@ class AutoCleanMixin(EditorMixin):
                     row=r, column=0, columnspan=2, sticky='w')
             rows.append((m, en, pentries))
 
-        err = tk.StringVar(value='')
-        ttk.Label(dlg, textvariable=err, style='Error.TLabel',
-                  padding=(12, 0)).pack(anchor='w')
-
         def _apply():
             staged = []
             for m, en, pentries in rows:
@@ -413,14 +422,7 @@ class AutoCleanMixin(EditorMixin):
             self._schedule_replot(0)
             self.status_var.set("Auto-clean parameters updated.")
 
-        btns = ttk.Frame(dlg, padding=12)
-        btns.pack(anchor='e')
-        ttk.Button(btns, text="Cancel", command=dlg.destroy).pack(side='right')
-        b_apply = ttk.Button(btns, text="Apply", default='active',
-                             command=_apply)
-        b_apply.pack(side='right', padx=(0, 6))
-        self._tip(b_apply, "Save these settings into the gate and work out "
-                  "again which events it removes. One undo step.")
+        b_apply.configure(command=_apply)
         dlg.bind('<Escape>', lambda _e: dlg.destroy())
         try:
             dlg.grab_set()
@@ -443,9 +445,11 @@ class AutoCleanMixin(EditorMixin):
         import pandas as pd
 
         from .autoclean import autoclean_keep_mask, autoclean_methods_signature
-        sd = getattr(self._samples.get(name), 'data', None)
+        sample = self._samples.get(name)
+        sd = getattr(sample, 'data', None)
         if sd is None:
             return None
+        labels = sample_channel_labels(self._channel_labels, sample)
         data_id = id(sd)
         out = {}
         for gid in ac_gids:
@@ -455,7 +459,9 @@ class AutoCleanMixin(EditorMixin):
             if ent is not None and ent[0] == data_id and ent[1] == sig:
                 full = ent[2]
             else:
-                full = pd.Series(autoclean_keep_mask(g, sd), index=sd.index)
+                full = pd.Series(
+                    autoclean_keep_mask(g, sd, channel_labels=labels),
+                    index=sd.index)
                 self._autoclean_cache[(name, gid)] = (data_id, sig, full)
             # df ⊆ sd (assign/dropna preserve the index); align by label.
             out[gid] = full.reindex(df.index, fill_value=True).to_numpy()
@@ -510,9 +516,11 @@ class AutoCleanMixin(EditorMixin):
         import pandas as pd
 
         from .autoclean import autoclean_keep_mask, autoclean_methods_signature
-        sd = getattr(self._samples.get(name), 'data', None)
+        sample = self._samples.get(name)
+        sd = getattr(sample, 'data', None)
         if sd is None or len(sd) == 0:
             return {}
+        labels = sample_channel_labels(self._channel_labels, sample)
         data_id = id(sd)
         out = {}
         for gid in ac_gids:
@@ -528,7 +536,9 @@ class AutoCleanMixin(EditorMixin):
                         continue
                     solo = {'kind': 'autoclean',
                             'methods': [{**m, 'enabled': True}]}
-                    rm = ~np.asarray(autoclean_keep_mask(solo, sd), dtype=bool)
+                    rm = ~np.asarray(
+                        autoclean_keep_mask(solo, sd, channel_labels=labels),
+                        dtype=bool)
                     masks[m.get('key', '')] = pd.Series(rm, index=sd.index)
                 self._autoclean_method_cache[(name, gid)] = (data_id, sig, masks)
             # First enabled method (recipe order) wins an event it removes.
@@ -556,21 +566,24 @@ class AutoCleanMixin(EditorMixin):
             autoclean_method_diagnostic,
             autoclean_methods_signature,
         )
-        labels = getattr(self._samples.get(name), 'channel_labels', {}) or {}
+        labels = sample_channel_labels(self._channel_labels,
+                                       self._samples.get(name))
         data_id = id(sd)
         sig = autoclean_methods_signature(g)
         ent = self._autoclean_count_cache.get((name, gid))
         if ent is not None and ent[0] == data_id and ent[1] == sig:
             return (ent[2], ent[3], ent[4], ent[5])
         total = len(sd)
-        total_drop = int((~np.asarray(autoclean_keep_mask(g, sd))).sum())
+        total_drop = int(
+            (~np.asarray(autoclean_keep_mask(g, sd, channel_labels=labels))).sum())
         per_method = {}
         reasons = {}
         for m in g.get('methods', []):
             mkey = m.get('key', '')
             solo = {'kind': 'autoclean',
                     'methods': [{**m, 'enabled': True}]}
-            drop = int((~np.asarray(autoclean_keep_mask(solo, sd))).sum())
+            drop = int((~np.asarray(
+                autoclean_keep_mask(solo, sd, channel_labels=labels))).sum())
             per_method[mkey] = drop
             reasons[mkey] = (autoclean_method_diagnostic(
                 mkey, sd, m.get('params') or {}, labels) if drop == 0 else None)

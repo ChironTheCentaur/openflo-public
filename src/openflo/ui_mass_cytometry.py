@@ -651,11 +651,12 @@ class BeadNormalizeWindow(tk.Toplevel):
         return tt, before, after, rec['knots_t'], rec['knots_f']
 
     def _draw(self):
-        from .theme import categorical_colors
+        from .theme import categorical_colors, match_dialog
         self.fig.clear()
         name, ch = self.show_sample.get(), self.show_chan.get()
         tr = self.traces(name, ch) if (self._res and name and ch) else None
         if tr is None:
+            match_dialog(self.fig, self)
             self.canvas.draw_idle()
             return
         t, before, after, kt, kf = tr
@@ -677,6 +678,7 @@ class BeadNormalizeWindow(tk.Toplevel):
         ax2.set_title("Factor applied", fontsize=9)
         ax2.set_xlabel(rec.get('time_channel', 'Time'), fontsize=8)
         ax2.tick_params(labelsize=7)
+        match_dialog(self.fig, self)
         try:
             self.fig.tight_layout()
         except Exception:  # noqa: BLE001 - tight_layout can fail on crowded figures
@@ -893,8 +895,10 @@ class GaussianCleanupWindow(tk.Toplevel):
         self._draw()
 
     def _draw(self):
+        from .theme import match_dialog
         self.fig.clear()
         if not self._rows:
+            match_dialog(self.fig, self)
             self.canvas.draw_idle()
             return
         row = next((r for r in self._rows
@@ -919,6 +923,7 @@ class GaussianCleanupWindow(tk.Toplevel):
             ax.tick_params(labelsize=6)
             ax.set_yticks([])
         self.fig.suptitle(f"{row['sample']} ({scale})", fontsize=8)
+        match_dialog(self.fig, self)
         try:
             self.fig.tight_layout()
         except Exception:  # noqa: BLE001 - tight_layout can fail on crowded figures

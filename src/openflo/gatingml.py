@@ -114,22 +114,70 @@ def _fasinh_inv(y: npt.ArrayLike, T: float, M: float, A: float) -> np.ndarray:
         / math.sinh(M * ln10)
 
 
+def _req_xform_param(p: Mapping[str, Any], name: str, kind: str) -> float:
+    """Return required finite transformation parameter `name`, or raise ValueError."""
+    raw = p.get(name)
+    if raw is None:
+        raise ValueError(f'{kind} transformation missing parameter {name!r}')
+    val = float(raw)
+    if not math.isfinite(val):
+        raise ValueError(f'{kind} transformation has non-finite {name!r}')
+    return val
+
+
+def _validate_xform_params(kind: str, p: Mapping[str, Any]) -> dict[str, float]:
+    """Validate required Gating-ML 2.0 parameters and domains for `kind`."""
+    if kind == 'flin':
+        T = _req_xform_param(p, 'T', kind)
+        A = _req_xform_param(p, 'A', kind)
+        if T <= 0 or T + A <= 0:
+            raise ValueError(f'flin transformation requires T > 0 and T + A > 0 (got T={T}, A={A})')
+        return {'T': T, 'A': A}
+    if kind == 'flog':
+        T = _req_xform_param(p, 'T', kind)
+        M = _req_xform_param(p, 'M', kind)
+        if T <= 0 or M <= 0:
+            raise ValueError(f'flog transformation requires T > 0 and M > 0 (got T={T}, M={M})')
+        return {'T': T, 'M': M}
+    if kind == 'fasinh':
+        T = _req_xform_param(p, 'T', kind)
+        M = _req_xform_param(p, 'M', kind)
+        A = _req_xform_param(p, 'A', kind)
+        if T <= 0 or M <= 0 or A < 0:
+            raise ValueError(
+                f'fasinh transformation requires T > 0, M > 0, A >= 0 (got T={T}, M={M}, A={A})')
+        return {'T': T, 'M': M, 'A': A}
+    if kind in ('logicle', 'hyperlog'):
+        T = _req_xform_param(p, 'T', kind)
+        M = _req_xform_param(p, 'M', kind)
+        W = _req_xform_param(p, 'W', kind)
+        A = _req_xform_param(p, 'A', kind)
+        w_ok = W > 0 if kind == 'hyperlog' else W >= 0
+        if T <= 0 or M <= 0 or not w_ok or A < -W or A > M - 2 * W:
+            raise ValueError(
+                f'{kind} transformation has out-of-domain parameters '
+                f'(T={T}, M={M}, W={W}, A={A})')
+        return {'T': T, 'M': M, 'W': W, 'A': A}
+    raise ValueError(f'unsupported transformation {kind!r}')
+
+
 def _gml_inverse(spec: _FileSpec) -> _AxisFn:
     """``f(scale values) -> linear values`` for a parsed transformation."""
-    kind, p = spec['kind'], spec['params']
+    kind = str(spec['kind'])
+    vp = _validate_xform_params(kind, spec['params'])
     if kind == 'flin':
-        return lambda y: np.asarray(y, float) * (p['T'] + p['A']) - p['A']
+        T, A = vp['T'], vp['A']
+        return lambda y: np.asarray(y, float) * (T + A) - A
     if kind == 'flog':
-        return lambda y: p['T'] * np.power(
-            10.0, (np.asarray(y, float) - 1.0) * p['M'])
+        T, M = vp['T'], vp['M']
+        return lambda y: T * np.power(10.0, (np.asarray(y, float) - 1.0) * M)
     if kind == 'fasinh':
-        return lambda y: _fasinh_inv(y, p['T'], p['M'], p['A'])
-    if kind in ('logicle', 'hyperlog'):
-        from .channel_transforms import inverse_transform_values
-        return lambda y: inverse_transform_values(
-            np.atleast_1d(np.asarray(y, float)), method=kind,
-            t=p['T'], m=p['M'], w=p['W'], a=p['A'])
-    raise ValueError(f'unsupported transformation {kind!r}')
+        T, M, A = vp['T'], vp['M'], vp['A']
+        return lambda y: _fasinh_inv(y, T, M, A)
+    from .channel_transforms import inverse_transform_values
+    T, M, W, A = vp['T'], vp['M'], vp['W'], vp['A']
+    return lambda y: inverse_transform_values(
+        np.atleast_1d(np.asarray(y, float)), method=kind, t=T, m=M, w=W, a=A)
 
 
 def _export_scale(spec: _StoredSpec) -> tuple[_Xform | None, float]:
@@ -145,13 +193,17 @@ def _export_scale(spec: _StoredSpec) -> tuple[_Xform | None, float]:
         return None, 1.0
     if method in ('logicle', 'hyperlog'):
         d = LOGICLE_DEFAULTS
-        return ((method, {'T': params.get('t', d['t']), 'W': params.get('w', d['w']),
-                          'M': params.get('m', d['m']), 'A': params.get('a', d['a'])}),
-                1.0)
+        vp = _validate_xform_params(
+            method,
+            {'T': params.get('t', d['t']), 'W': params.get('w', d['w']),
+             'M': params.get('m', d['m']), 'A': params.get('a', d['a'])})
+        return (method, vp), 1.0
     if method == 'asinh':
         # OpenFlo's asinh(x / c). fasinh with A = 0, M = 1 and
         # T = c * sinh(ln 10) is asinh(x / c) / ln 10.
         c = float(params.get('cofactor', ASINH_DEFAULT_COFACTOR))
+        if not math.isfinite(c) or c <= 0:
+            raise ValueError(f'asinh cofactor must be finite and positive (got {c})')
         return (('fasinh', {'T': c * math.sinh(math.log(10.0)), 'M': 1.0,
                             'A': 0.0}), 1.0 / math.log(10.0))
     if method == 'log':
@@ -545,24 +597,23 @@ def is_gatingml(path: _Path) -> bool:
     """True when `path` is an XML file whose root is a Gating-ML element.
 
     Deprecated: unused by OpenFlo and will be removed in a future release."""
+    from .wsp_reader import xml_file_prolog
     warnings.warn('is_gatingml is deprecated and will be removed in a future '
                   'release', DeprecationWarning, stacklevel=2)
     try:
-        for _ev, el in ET.iterparse(path, events=('start',)):
-            return xml_local(el.tag) == 'Gating-ML'
-    except (ET.ParseError, OSError):
+        has_entities, root_tag = xml_file_prolog(path)
+    except OSError:
         return False
-    return False
+    return (not has_entities) and root_tag == 'Gating-ML'
 
 
 def _parse_root(path: _Path) -> ET.Element:
-    from .wsp_reader import xml_declares_entities
-    with open(path, 'rb') as fh:
-        head = fh.read(1 << 20)
+    from .wsp_reader import xml_file_prolog
     # Same guard as WspReader: no DTD internal subset or entity declaration
     # (entity expansion), which a Gating-ML document never needs. A bare
     # <!DOCTYPE name> declares nothing and is allowed.
-    if xml_declares_entities(head):
+    has_entities, _root = xml_file_prolog(path)
+    if has_entities:
         raise GatingMLError(f'refusing a Gating-ML file with a DTD or entity '
                             f'declaration: {path}')
     try:
@@ -690,6 +741,8 @@ def _read_transformations(root: ET.Element) -> dict[str | None, _FileSpec]:
         tid = xml_attr(t, 'id')
         for fn in t:
             kind = xml_local(fn.tag)
+            if kind == 'custom_info':
+                continue
             params = {k: _finite_float(xml_attr(fn, k)) for k in ('T', 'W', 'M', 'A')
                       if xml_attr(fn, k) is not None}
             xforms[tid] = {'kind': kind, 'params': params}

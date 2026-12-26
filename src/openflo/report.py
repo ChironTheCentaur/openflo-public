@@ -44,26 +44,37 @@ def figure_html(fig, fmt='png', dpi=150, alt=''):
 
 def df_to_html_table(df: pd.DataFrame, float_format: str = '{:.4g}',
                      max_rows: int | None = None) -> str:
-    """Render a DataFrame to an HTML table (escaped, NaNs blanked). Truncates
-    to ``max_rows`` with a note when given."""
+    """Render a DataFrame to an HTML table (escaped, missing/NaN shown as NA).
+    Truncates to ``max_rows`` with a note when given."""
+    import math
+
+    import pandas as pd
     note = ''
     if max_rows is not None and len(df) > max_rows:
         note = (f'<p class="note">Showing {max_rows} of {len(df)} rows.</p>')
         df = df.head(max_rows)
 
     def fmt(v):
+        if v is None:
+            return 'NA'
         try:
-            import math
-            if isinstance(v, float) and math.isnan(v):
-                return ''
-        except Exception:  # noqa: BLE001 - NaN check is only a nicety
+            if bool(pd.isna(v)):
+                return 'NA'
+        except (TypeError, ValueError):
             pass
+        if hasattr(v, 'item') and not isinstance(v, (bytes, str)):
+            try:
+                v = v.item()
+            except (TypeError, ValueError):
+                pass
         if isinstance(v, float):
+            if math.isnan(v):
+                return 'NA'
             try:
                 return html.escape(float_format.format(v))
             except Exception:  # noqa: BLE001 - a value the format cannot take prints as str()
                 return html.escape(str(v))
-        return html.escape('' if v is None else str(v))
+        return html.escape(str(v))
 
     cols = list(df.columns)
     head = ''.join(f'<th>{html.escape(str(c))}</th>' for c in cols)

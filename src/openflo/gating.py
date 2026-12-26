@@ -139,7 +139,8 @@ def _identity_text(s) -> str:
 
 
 def _gate_base_identity(gates: Mapping[str, Mapping], gid: str,
-                        channel_labels: Mapping[str, str]) -> str:
+                        channel_labels: Mapping[str, str],
+                        _seen: frozenset[str] = frozenset()) -> str:
     g = gates[gid]
     name = g.get('label') or g.get('name')
     if name:
@@ -157,8 +158,10 @@ def _gate_base_identity(gates: Mapping[str, Mapping], gid: str,
     if kind == 'category':
         return f"category:{g.get('column', '')}={g.get('value')}"
     if kind == 'boolean':
+        next_seen = _seen | {gid}
         ops = ','.join(sorted(
-            _gate_base_identity(gates, o, channel_labels)
+            'cycle' if o in next_seen
+            else _gate_base_identity(gates, o, channel_labels, next_seen)
             for o in (g.get('operands') or []) if o in gates))
         return f"boolean:{(g.get('op') or 'and').lower()}({ops})"
     return kind
@@ -484,7 +487,8 @@ def population_stats(sample_name: str, df: pd.DataFrame,
     forms = stat_forms if stat_forms is not None else DEFAULT_STAT_FORMS
     total = len(df)
     order = order or list(gates)
-    counts, masks = _population_masks(gates, order, df)
+    counts, masks = _population_masks(gates, order, df,
+                                      channel_labels=channel_labels)
 
     emit = select if select is not None else order
     keys = population_keys(gates, channel_labels)
@@ -524,7 +528,7 @@ def population_stats(sample_name: str, df: pd.DataFrame,
     for r in rows:
         r['__stat_forms__'] = dict(used_forms)
     ask = _StatAsk(want=want, stat_chan=stat_chan, calc=want | need_chan,
-                   pcts=pcts, ratio=ratio, spread=spread, forms=forms)
+                   pcts=pcts, ratio=ratio, spread=spread, forms=used_forms)
     _add_channel_stats(rows, row_gids, df, masks, counts, channels,
                        channel_labels, ask, transforms or {}, stat_axes or {})
     return rows
@@ -547,7 +551,7 @@ class _StatAsk(NamedTuple):
     forms: Mapping
 
 
-def _population_masks(gates, order, df):
+def _population_masks(gates, order, df, channel_labels=None):
     """``(counts, masks)`` by gate id: every gate in ``order`` that is in
     ``gates``, its cumulative mask and its event count."""
     import numpy as np
@@ -562,7 +566,8 @@ def _population_masks(gates, order, df):
     for gid in order:
         if gid not in gates:
             continue
-        m = cumulative_gate_mask(gates, gid, df, cache=mask_cache)
+        m = cumulative_gate_mask(gates, gid, df, cache=mask_cache,
+                                 channel_labels=channel_labels)
         masks[gid] = m
         counts[gid] = int(np.asarray(m).sum())
     return counts, masks

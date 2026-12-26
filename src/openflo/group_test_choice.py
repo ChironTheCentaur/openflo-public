@@ -34,14 +34,15 @@ def test_kwargs(choice, transform):
 
 def pair_key(sample, group, tokens=()):
     """The donor a sample belongs to, read from its name: the name with its
-    group's label and every grouping token taken out (case-insensitive),
-    then separators trimmed. 'D1_Stim' and 'D1_Ctrl' both give 'd1'."""
-    key = str(sample).lower()
+    group's label and every grouping token taken out as whole tokens
+    (case-insensitive), then separators trimmed. 'D1_Stim' and 'D1_Ctrl'
+    both give 'd1', and 'Sample_1_A.fcs' with group 'A' gives 'sample 1'."""
+    key = fcs_stem(str(sample).lower())   # strip trailing .fcs / .lmd first
     for word in [str(group), *tokens]:
         w = word.strip().lower()
         if w:
-            key = key.replace(w, ' ')
-    key = fcs_stem(key)                  # a trailing .fcs / .lmd
+            key = re.sub(r'(?<![a-z0-9])' + re.escape(w) + r'(?![a-z0-9])',
+                         ' ', key)
     return re.sub(r'[\s_\-.,;:()\[\]]+', ' ', key).strip()
 
 

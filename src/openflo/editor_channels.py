@@ -13,6 +13,18 @@ from .ui_logic import (
 )
 
 
+def sample_channel_labels(editor_labels, sample):
+    """The channel labels one sample's populations are computed with: the
+    editor's labels, then the sample's own (its $PnS, or its detector name)
+    on top. Statistics (editor_stats._stats_snapshot), the plot's auto-clean
+    overlay and counts, and population exports all use this one map, so an
+    auto-clean gate finds the same viability channel, and counts the same
+    events, in each of them."""
+    labels = dict(editor_labels or {})
+    labels.update(getattr(sample, 'channel_labels', None) or {})
+    return labels
+
+
 class ChannelsMixin(EditorMixin):
     """Format / resolve channel display names and populate the filterable X / Y / colour channel comboboxes."""
 

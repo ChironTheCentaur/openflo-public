@@ -21,6 +21,7 @@ from .errors import note
 from .paths import FCS_FILE_PATTERNS, is_single_fcs_file
 from .scope_pick import ScopePickMixin
 from .theme import current_palette
+from .tool_window import scrolled_body
 from .ui_tips import auto_tip
 
 
@@ -531,8 +532,27 @@ class OptimizeCompensationDialog(ControlMatcher, tk.Toplevel):
                   padding=(10, 0, 10, 8),
                   justify='left').pack(side='top', fill='x')
 
-        body = ttk.Frame(self, padding=(10, 0, 10, 0))
-        body.pack(side='top', fill='both', expand=True)
+        bot = ttk.Frame(self, padding=10)
+        bot.pack(side='bottom', fill='x')
+        ttk.Button(bot, text="Cancel",
+                   command=self.destroy).pack(side='right')
+        self._run_btn = ttk.Button(bot, text="Run optimization",
+                                   default='active', command=self._run)
+        self._run_btn.pack(side='right', padx=(0, 4))
+        auto_tip(self._run_btn,
+                 "Read the chosen control files and work out the spillover "
+                 "matrix. The result replaces the matrix in the compensation "
+                 "editor, where you can review it before applying.")
+        # The controls are read off the window thread, shown here.
+        self._busy = BusyStrip(self, padding=(10, 0))
+        self._busy.pack(side='bottom', fill='x')
+
+        self.status_var = tk.StringVar(value="")
+        ttk.Label(self, textvariable=self.status_var,
+                  foreground=current_palette()['muted'],
+                  padding=(10, 0, 10, 4)).pack(side='bottom', fill='x')
+
+        body = scrolled_body(self, padding=(10, 0, 10, 4))
         body.columnconfigure(1, weight=1)
         for i, ch in enumerate(self.channels):
             var = tk.StringVar()
@@ -557,26 +577,6 @@ class OptimizeCompensationDialog(ControlMatcher, tk.Toplevel):
                       "name spells. Unclear "
                       "matches are left empty, never guessed; check the "
                       "result before running.")
-
-        self.status_var = tk.StringVar(value="")
-        ttk.Label(self, textvariable=self.status_var,
-                  foreground=current_palette()['muted'], padding=(10, 0, 10, 4)).pack(
-            side='top', fill='x')
-
-        bot = ttk.Frame(self, padding=10)
-        bot.pack(side='bottom', fill='x')
-        ttk.Button(bot, text="Cancel",
-                   command=self.destroy).pack(side='right')
-        self._run_btn = ttk.Button(bot, text="Run optimization",
-                                   default='active', command=self._run)
-        self._run_btn.pack(side='right', padx=(0, 4))
-        auto_tip(self._run_btn,
-                 "Read the chosen control files and work out the spillover "
-                 "matrix. The result replaces the matrix in the compensation "
-                 "editor, where you can review it before applying.")
-        # The controls are read off the window thread, shown here.
-        self._busy = BusyStrip(self, padding=(10, 0))
-        self._busy.pack(side='bottom', fill='x')
 
     def _browse(self, ch):
         p = filedialog.askopenfilename(

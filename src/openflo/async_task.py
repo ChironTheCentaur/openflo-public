@@ -71,9 +71,14 @@ def run_async(widget, work, on_done=None, on_error=None, on_finally=None):
 
 def _alive(widget):
     """True if the widget still exists (or doesn't expose winfo_exists)."""
+    exists = getattr(widget, 'winfo_exists', None)
+    if exists is None:
+        return True
     try:
-        return bool(widget.winfo_exists())
-    except Exception:  # noqa: BLE001 - widget may be gone; treat as still alive
+        return bool(exists())
+    except tk.TclError:     # Tk itself is gone: the widget is dead
+        return False
+    except RuntimeError:    # asked off the Tk thread with no mainloop: unknown, so alive
         return True
 
 
@@ -151,6 +156,14 @@ class BusyStrip(ttk.Frame):
         self._job = None
         self._disabled = []
         self._poll_id = None
+        self.bind('<Destroy>', self._on_destroy)
+
+    def _on_destroy(self, event=None):
+        if event is not None and event.widget is not self:
+            return
+        if self._job is not None:
+            self._job.cancel()
+        self._finish()
 
     @property
     def running(self):
@@ -200,7 +213,10 @@ class BusyStrip(ttk.Frame):
 
         def _step():
             self._poll_id = None
-            if job is not self._job:
+            if job is not self._job or not _alive(self):
+                if not _alive(self):
+                    job.cancel()
+                    self._finish()
                 return
             if job.cancelled:
                 job.error = JobCancelled()
@@ -220,7 +236,10 @@ class BusyStrip(ttk.Frame):
                 with job._lock:
                     job._progress = tuple(p)
                 self._show_progress(job)
-            self._poll_id = self.after(1, _step)
+            try:
+                self._poll_id = self.after(1, _step)
+            except tk.TclError:
+                self._finish()
 
         self._poll_id = self.after(1, _step)
         return job
@@ -264,6 +283,10 @@ class BusyStrip(ttk.Frame):
         job = self._job
         if job is None:
             return
+        if not _alive(self):
+            job.cancel()
+            self._finish()
+            return
         if job.finished.is_set():
             self._deliver(job)
             return
@@ -278,13 +301,16 @@ class BusyStrip(ttk.Frame):
         if p is None or job.cancelled:
             return
         done, total, text = p
-        if total:
-            if str(self._bar.cget('mode')) != 'determinate':
-                self._bar.stop()
-                self._bar.configure(mode='determinate', maximum=total)
-            self._bar.configure(value=min(done, total))
-        self._text.set(text or (f"{self._base_text}  {done} of {total}"
-                                if total else self._base_text))
+        try:
+            if total:
+                if str(self._bar.cget('mode')) != 'determinate':
+                    self._bar.stop()
+                    self._bar.configure(mode='determinate', maximum=total)
+                self._bar.configure(value=min(done, total))
+            self._text.set(text or (f"{self._base_text}  {done} of {total}"
+                                    if total else self._base_text))
+        except tk.TclError:  # busy strip may already be destroyed
+            pass
 
     def _deliver(self, job):
         on_done, on_error, on_cancel = self._callbacks
@@ -306,7 +332,10 @@ class BusyStrip(ttk.Frame):
         self._job = None
         steps, self._steps = getattr(self, '_steps', None), None
         if steps is not None:
-            steps.close()           # a superseded step job ends here
+            try:
+                steps.close()       # a superseded step job ends here
+            except ValueError:      # generator already executing during re-entrant <Destroy>
+                pass
         if self._poll_id is not None:
             try:
                 self.after_cancel(self._poll_id)

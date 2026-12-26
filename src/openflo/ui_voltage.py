@@ -268,12 +268,17 @@ class VoltageDialog(tk.Toplevel):
             return
 
         self._running = True
+        self._busy_held = False
         self._run_btn.configure(state='disabled')
         self._export_btn.configure(state='disabled')
         try:
             self.editor._begin_busy('Voltage titration…')
+            self._busy_held = True
         except Exception:  # noqa: BLE001 - busy indicator is cosmetic
             pass
+        if not getattr(self, '_destroy_busy_bound', False):
+            self._destroy_busy_bound = True
+            self.bind('<Destroy>', self._on_destroy_busy, add='+')
 
         paths = list(self._paths)
         run_async(self,
@@ -282,13 +287,24 @@ class VoltageDialog(tk.Toplevel):
                   on_error=self._on_fail,
                   on_finally=self._finish_busy)
 
-    def _finish_busy(self):
-        self._running = False
-        self._run_btn.configure(state='normal')
+    def _release_busy(self):
+        """Decrement the editor's busy counter at most once per run."""
+        if not getattr(self, '_busy_held', False):
+            return
+        self._busy_held = False
         try:
             self.editor._end_busy()
         except Exception:  # noqa: BLE001 - busy indicator is cosmetic
             pass
+
+    def _on_destroy_busy(self, event):
+        if event.widget is self:
+            self._release_busy()
+
+    def _finish_busy(self):
+        self._running = False
+        self._run_btn.configure(state='normal')
+        self._release_busy()
 
     def _on_fail(self, exc):
         self._set_status(f'Voltage analysis failed: {exc}')
@@ -320,6 +336,7 @@ class VoltageDialog(tk.Toplevel):
         self._set_status('Voltage titration done.')
 
     def _draw(self, result):
+        from .theme import plot_ink
         self._fig.clear()
         ax = self._fig.add_subplot(111)
         VoltageTitration.plot(result, ax=ax)
@@ -328,7 +345,8 @@ class VoltageDialog(tk.Toplevel):
             ax.set_ylabel('Stain Index')
             ax.text(0.5, 0.5, 'No voltage points to plot\n'
                     '($PnV missing from FCS metadata?)',
-                    ha='center', va='center', transform=ax.transAxes)
+                    ha='center', va='center', color=plot_ink(self),
+                    transform=ax.transAxes)
         self._ax = ax
         self._maybe_theme()
         self._fig.tight_layout()

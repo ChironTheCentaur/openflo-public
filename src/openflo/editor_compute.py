@@ -302,6 +302,7 @@ class ComputeMixin(EditorMixin):
             self.status_var.set("No transform changes.")
             return
         samples = list(self._samples.items())     # (name, sample) refs
+        old_transforms = dict(self._channel_transform)
         # A column whose transform is unknown cannot be undone: it stays as
         # stored, and the status says which.
         as_stored = sorted({f"{name}: {ch}" for name, s in samples
@@ -327,7 +328,7 @@ class ComputeMixin(EditorMixin):
                     else:
                         lin = inverse_transform_values(
                             vals,
-                            method=self._channel_transform.get(ch, 'linear'))
+                            method=old_transforms.get(ch, 'linear'))
                     out[(name, ch)] = transform_values(lin, method=new_m)
             return out
 

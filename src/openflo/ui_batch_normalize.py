@@ -205,7 +205,9 @@ class BatchNormalizeWindow(tk.Toplevel):
         tip(editor, sp,
             "FlowSOM metaclusters, each normalized on its own so a shift "
             "that differs between populations is followed. 1 = one mapping "
-            "per channel and batch (plain quantile normalization).")
+            "per channel and batch (plain quantile normalization; use 1 if "
+            "all markers shifted together so batches do not split into "
+            "separate clusters).")
 
         row = ttk.Frame(frm)
         row.pack(anchor='w', fill='x', pady=(6, 0))
@@ -278,11 +280,9 @@ class BatchNormalizeWindow(tk.Toplevel):
             "The channel the before / after histograms show.")
         self.chan_combo.bind('<<ComboboxSelected>>',
                              lambda _e: self._draw())
-        from matplotlib.backends.backend_tkagg import FigureCanvasTkAgg
-        from matplotlib.figure import Figure
-        self.fig = Figure(figsize=(7.5, 3.0), dpi=100)
-        self.canvas = FigureCanvasTkAgg(self.fig, master=body)
-        self.canvas.get_tk_widget().pack(fill='both', expand=True)
+        from .tool_window import figure_panel
+        _f, self.fig, self.canvas = figure_panel(body, figsize=(7.5, 3.0),
+                                                 dpi=100)
         self.text = tk.Text(body, height=8, wrap='word')
         self.text.pack(fill='x')
         self._preview()
@@ -449,7 +449,7 @@ class BatchNormalizeWindow(tk.Toplevel):
             return
         import numpy as np
 
-        from .theme import categorical_colors
+        from .theme import categorical_colors, match_dialog
         ch = self.chan_var.get()
         summ = res['summary']
         sub = summ[summ['channel'] == ch]
@@ -476,6 +476,7 @@ class BatchNormalizeWindow(tk.Toplevel):
             ax.set_xlabel(ch, fontsize=8)
             ax.tick_params(labelsize=7)
         axes[1].legend(fontsize=7, loc='best')
+        match_dialog(self.fig, self)
         try:
             self.fig.tight_layout()
         except Exception:  # noqa: BLE001 - tight_layout can fail on crowded figures

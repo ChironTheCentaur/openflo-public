@@ -6,6 +6,8 @@ else; Help > Report a problem once sent beta testers there.
 import re
 from pathlib import Path
 
+import pytest
+
 REPO = Path(__file__).resolve().parents[1]
 _PRIVATE = re.compile(r'github\.com/ChironTheCentaur/openflo(?![-\w])', re.I)
 
@@ -37,6 +39,15 @@ def test_nothing_that_ships_links_to_the_private_repository():
                REPO / 'scripts' / 'build_windows_installer.py']
     found = {str(p.relative_to(REPO)): _private_links(p.read_text('utf-8'))
              for p in shipped if p.is_file()}
+    assert not {k: v for k, v in found.items() if v}
+
+
+@pytest.mark.checkout_only
+def test_issue_templates_link_only_to_the_public_repository():
+    templates = sorted((REPO / '.github' / 'ISSUE_TEMPLATE').glob('*.yml'))
+    assert templates
+    found = {str(p.relative_to(REPO)): _private_links(p.read_text('utf-8'))
+             for p in templates}
     assert not {k: v for k, v in found.items() if v}
 
 

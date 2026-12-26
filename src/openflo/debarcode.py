@@ -50,6 +50,12 @@ DEFAULT_CUTOFF = 0.3
 UNASSIGNED = 'Unassigned'
 POSITIVE_QUANTILE = 95.0      # the second pass's per-sample scale
 RESCALE_PERCENTILES = (1.0, 99.0)
+# Floors for second-pass per-sample rescaling: an empty or noise-only barcode
+# slot has a tiny 95th percentile and near-zero separation, so dividing by it
+# would stretch background noise up to 1.0 and fabricate false positives.
+MIN_SECOND_PASS_EVENTS = 5
+MIN_SECOND_PASS_SCALE = 0.2
+MIN_SECOND_PASS_SEP = 0.1
 
 __all__ = [
     'DEFAULT_CUTOFF',
@@ -271,22 +277,30 @@ def _match(key, pos):
     return np.where(srt[at] == ev, order[at], -1).astype(np.int64)
 
 
-def _second_pass_scale(key, scaled, match):
+def _second_pass_scale(key, scaled, match, sep):
     """Divide each event's values by its preliminary sample's scale: per
     positive channel, that sample's 95th percentile there; per negative
-    channel, the mean of its positive channels' scales. Unmatched events
-    and samples with no events keep their values."""
+    channel, the mean of its positive channels' scales. Unmatched events,
+    samples with too few events, and empty/noise-only slots (low separation
+    or tiny positive-channel 95th percentile) keep their first-pass values."""
     out = scaled.copy()
     for i in range(len(key.samples)):
         rows = match == i
-        if not rows.any():
+        if int(rows.sum()) < MIN_SECOND_PASS_EVENTS:
+            continue
+        row_sep = sep[rows]
+        if (not np.isfinite(row_sep).any()
+                or float(np.nanpercentile(row_sep, POSITIVE_QUANTILE))
+                < MIN_SECOND_PASS_SEP):
             continue
         posc = key.codes[i].astype(bool)
         scale = np.ones(len(key.channels))
         if posc.any():
             q = np.nanpercentile(scaled[rows][:, posc], POSITIVE_QUANTILE,
                                  axis=0)
-            q = np.where(q > 0, q, 1.0)
+            if (not np.isfinite(q).all()
+                    or float(np.min(q)) < MIN_SECOND_PASS_SCALE):
+                continue
             scale[posc] = q
             scale[~posc] = float(np.mean(q))
         out[rows] = np.clip(scaled[rows] / scale, 0.0, 1.0)
@@ -368,7 +382,7 @@ def debarcode(values, key, cutoff=DEFAULT_CUTOFF, second_pass=True):
     pos, sep = separation(scaled, ks)
     match = _match(key, pos)
     if second_pass:
-        scaled = _second_pass_scale(key, scaled, match)
+        scaled = _second_pass_scale(key, scaled, match, sep)
         pos, sep = separation(scaled, ks)
         match = _match(key, pos)
     return DebarcodeResult(key, match, sep, float(cutoff), bool(second_pass))

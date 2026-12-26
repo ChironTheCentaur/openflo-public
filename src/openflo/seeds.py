@@ -5,6 +5,7 @@ Core module: numpy and the standard library. No Tk, and it does not import
 ``openflo.pipeline``.
 """
 
+import contextlib
 import hashlib
 
 import numpy as np
@@ -71,3 +72,42 @@ def signed32_seed(seed):
     never the seed the other engines see.
     """
     return int(seed) % (2 ** 31)
+
+
+_NUMBA_SEEDER = None
+
+
+def _get_numba_seeder():
+    global _NUMBA_SEEDER
+    if _NUMBA_SEEDER is None:
+        try:
+            import numba
+
+            @numba.njit
+            def _seed_numba(val):
+                np.random.seed(val)
+
+            _NUMBA_SEEDER = _seed_numba
+        except Exception:  # noqa: BLE001 - Numba seeding is optional when numba is unavailable
+            _NUMBA_SEEDER = False
+    return _NUMBA_SEEDER or None
+
+
+@contextlib.contextmanager
+def scoped_numpy_seed(seed):
+    """Context manager seeding NumPy's legacy global RNG (and Numba's, when
+    installed) for libraries like TriMap that take no ``random_state``
+    argument, restoring NumPy's prior state on exit."""
+    s = resolve_seed(seed)
+    state = np.random.get_state()
+    try:
+        np.random.seed(s)
+        seeder = _get_numba_seeder()
+        if seeder is not None:
+            try:
+                seeder(s)
+            except Exception:  # noqa: BLE001 - Numba seeding is optional if JIT fails at runtime
+                pass
+        yield
+    finally:
+        np.random.set_state(state)

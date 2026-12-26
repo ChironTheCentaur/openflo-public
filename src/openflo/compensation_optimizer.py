@@ -13,9 +13,8 @@ from typing import TYPE_CHECKING
 import numpy as np
 import pandas as pd
 
-from . import fcs_read as _fcs_read
 from .acquisition_qc import AcquisitionQC
-from .fcs_quirks import LMD_FCS2, lmd_data_set, read_fcs_tolerant
+from .fcs_quirks import LMD_FCS2, lmd_data_set
 
 if TYPE_CHECKING:
     from collections.abc import Mapping, Sequence
@@ -59,6 +58,45 @@ def _warn_skipped(src_ch, why):
                 "uncompensated (identity).", src_ch, why)
 
 
+def _load_control_events(
+        src_ch: str, path: str | os.PathLike,
+) -> tuple[list[str], np.ndarray] | None:
+    """Load and decode ``$PnE``/``$PnG`` intensities for one single-stain control,
+    or log a warning and return ``None`` if unusable."""
+    from .fcs_range_fill import read_fcs_with_range_fill
+    from .flow_sample import FlowSample
+
+    notes: list[str] = []
+    try:
+        fcs = read_fcs_with_range_fill(path, notes)
+    except Exception as exc:  # noqa: BLE001 - logged as a warning; an unreadable stain leaves its matrix row at identity
+        _warn_skipped(src_ch, f"its control {os.path.basename(path)} "
+                              f"could not be read ({exc})")
+        return None
+    for note in notes if lmd_data_set(fcs) is None else ():
+        # A control holding several data sets: its first is used, and
+        # the note says so (as it does a writer quirk read past). An
+        # .lmd file's copy is reported below.
+        log.warning("[optimize] %s: control %s", src_ch, note)
+    if lmd_data_set(fcs) == LMD_FCS2:
+        # Already compensated by the instrument: the spillover measured
+        # on it would be what is left after that, not the spillover.
+        _warn_skipped(src_ch, f"only the FCS 2.0 copy of its control "
+                              f"{os.path.basename(path)} could be read, "
+                              "and the instrument already compensated it")
+        return None
+    if fcs.events is None or fcs.channel_count <= 0:
+        _warn_skipped(src_ch, f"its control {os.path.basename(path)} "
+                              "holds no event data")
+        return None
+    named, _renamed = FlowSample.fcs_channel_names(fcs)
+    ch_names = [nm for nm, _label in named]
+    events = np.reshape(np.asarray(fcs.events), (-1, fcs.channel_count))
+    events, _decoding, _ranges = FlowSample.decode_fcs_events(
+        fcs, events, ch_names)
+    return ch_names, np.asarray(events, dtype=float)
+
+
 def optimize_compensation(channels: Sequence[str],
                           single_stain_paths: Mapping[str, str | os.PathLike],
                           positive_percentile: float = 95.0,
@@ -96,29 +134,10 @@ def optimize_compensation(channels: Sequence[str],
         path = single_stain_paths.get(src_ch)
         if not path:
             continue
-        notes: list[str] = []
-        try:
-            fcs = read_fcs_tolerant(path, _fcs_read.FlowData, notes)
-        except Exception as exc:  # noqa: BLE001 - logged as a warning; an unreadable stain leaves its matrix row at identity
-            _warn_skipped(src_ch, f"its control {os.path.basename(path)} "
-                                  f"could not be read ({exc})")
+        loaded = _load_control_events(src_ch, path)
+        if loaded is None:
             continue
-        for n in notes if lmd_data_set(fcs) is None else ():
-            # A control holding several data sets: its first is used, and
-            # the note says so (as it does a writer quirk read past). An
-            # .lmd file's copy is reported below.
-            log.warning("[optimize] %s: control %s", src_ch, n)
-        if lmd_data_set(fcs) == LMD_FCS2:
-            # Already compensated by the instrument: the spillover measured
-            # on it would be what is left after that, not the spillover.
-            _warn_skipped(src_ch, f"only the FCS 2.0 copy of its control "
-                                  f"{os.path.basename(path)} could be read, "
-                                  "and the instrument already compensated it")
-            continue
-        ch_names = [fcs.channels[k].get('pnn') or fcs.channels[k].get('PnN')
-                    or f'Ch{k}' for k in range(1, fcs.channel_count + 1)]
-        events = np.reshape(np.asarray(fcs.events),
-                            (-1, fcs.channel_count)).astype(float)
+        ch_names, events = loaded
         if src_ch not in ch_names:
             _warn_skipped(src_ch, f"its control {os.path.basename(path)} "
                                   f"has no {src_ch} channel")
